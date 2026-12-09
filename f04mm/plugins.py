@@ -213,8 +213,13 @@ def _ensure_writable(path: Path) -> None:
             pass
 
 
-def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any]:
-    """Scan Data/ for plugins, merge ordering/enabled state, validate masters, and sync DB."""
+def scan_and_sync_plugins(
+    config: AppConfig,
+    store: StateStore,
+    *,
+    persist: bool = True,
+) -> dict[str, Any]:
+    """Scan Data/ for plugins, merge ordering/enabled state, validate masters, and optionally sync DB."""
     spec = get_game(config.active_game)
     official_map = _official_masters_map(spec.id)
     paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
@@ -359,10 +364,10 @@ def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any
                 if master.lower() not in seen_enabled_lower:
                     missing_masters.append(master)
 
-            if spec.supports_medium_masters and info.get("is_medium") and not info["is_official"]:
+            if spec.supports_medium_masters and info.get("is_medium"):
                 load_slot = f"FD {medium_plugin_count:02X}"
                 medium_plugin_count += 1
-            elif spec.supports_esl and info["is_light"] and not info["is_official"]:
+            elif spec.supports_esl and info["is_light"]:
                 load_slot = f"FE {light_plugin_count:03X}"
                 light_plugin_count += 1
             else:
@@ -403,7 +408,8 @@ def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any
             "can cause instability unless Mod Limit Fix is installed.",
         )
 
-    store.save_plugin_order(plugins_out)
+    if persist:
+        store.save_plugin_order(plugins_out)
 
     return {
         "plugins": plugins_out,

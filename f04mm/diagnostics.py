@@ -444,7 +444,7 @@ def _register_nxm_handler_fallback(launcher_script: Path | None = None) -> dict[
     content = (
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=VaultLink Fallout 4 Mod Manager (NXM Handler)\n"
+        "Name=VaultLink Bethesda Mod Manager (NXM Handler)\n"
         "Comment=Handle Nexus Mods nxm:// links in VaultLink\n"
         f"Exec={exec_cmd}\n"
         "Terminal=false\n"
@@ -483,6 +483,53 @@ def _register_nxm_handler_fallback(launcher_script: Path | None = None) -> dict[
         "desktop_file": str(desktop_file),
         "xdg_registered": xdg_registered,
     }
+
+
+def _find_plugins_txt_duplicates(appdata_dir: Path | None, canonical_name: str) -> list[Path]:
+    """Return case-colliding duplicates of plugins.txt/Plugins.txt in appdata_dir when >1 exist."""
+    if appdata_dir is None or not appdata_dir.is_dir():
+        return []
+    target = (canonical_name or "plugins.txt").lower()
+    matches: list[Path] = []
+    try:
+        for entry in appdata_dir.iterdir():
+            if (entry.is_file() or entry.is_symlink()) and entry.name.lower() == target:
+                matches.append(entry)
+    except OSError:
+        return []
+    if len(matches) <= 1:
+        return []
+    matches.sort(key=lambda p: (p.name != canonical_name, p.name))
+    return matches
+
+
+def _find_starfield_docs_loose_files(documents_dir: Path | None) -> tuple[Path | None, list[str]]:
+    """Find loose mod files in Documents/My Games/Starfield/Data excluding Textures/Photos."""
+    if documents_dir is None or not documents_dir.is_dir():
+        return None, []
+    docs_data = find_case_insensitive(documents_dir, "Data")
+    if docs_data is None or not docs_data.is_dir():
+        return None, []
+    found: list[str] = []
+    try:
+        for root, dirs, files in os.walk(docs_data):
+            rel_root = Path(root).relative_to(docs_data)
+            parts_low = [p.lower() for p in rel_root.parts]
+            if len(parts_low) >= 2 and parts_low[0] == "textures" and parts_low[1] == "photos":
+                dirs[:] = []
+                continue
+            if len(parts_low) == 1 and parts_low[0] == "textures":
+                dirs[:] = [d for d in dirs if d.lower() != "photos"]
+            for fname in sorted(files):
+                if fname.startswith(".") or fname.lower() in ("desktop.ini", "thumbs.db"):
+                    continue
+                rel_file = (rel_root / fname).as_posix() if rel_root.parts else fname
+                found.append(rel_file)
+                if len(found) >= 50:
+                    return docs_data, found
+    except OSError:
+        return docs_data, found
+    return docs_data, found
 
 
 def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
@@ -663,6 +710,18 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                 else:
                     if sec_vals.get(k_low) != expected:
                         missing_kv.append(f"{k}={expected}")
+        ini_details = str(inv_target_path)
+        if spec.id == "newvegas":
+            ini_details += (
+                " — Tip: For loose vanilla texture/mesh replacers, BSA Redirection "
+                "(ArchiveInvalidationInvalidated!.bsa) is recommended alongside the "
+                "FNV 4GB Patcher and Mod Limit Fix."
+            )
+        elif spec.id == "fallout3":
+            ini_details += (
+                " — Tip: For loose vanilla texture/mesh replacers, BSA Redirection "
+                "(ArchiveInvalidationInvalidated!.bsa) is recommended."
+            )
         if not missing_kv:
             checks.append(
                 {
@@ -670,7 +729,7 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                     "title": f"{inv_ini_label} (Archive Invalidation)",
                     "status": "ok",
                     "message": f"Loose file loading is enabled in {inv_ini_label}.",
-                    "details": str(inv_target_path),
+                    "details": ini_details,
                     "fixable": False,
                 }
             )
@@ -681,7 +740,7 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                     "title": f"{inv_ini_label} (Archive Invalidation)",
                     "status": "error",
                     "message": f"Missing required [Archive] setting(s): {', '.join(missing_kv)}.",
-                    "details": str(inv_target_path),
+                    "details": ini_details,
                     "fixable": True,
                 }
             )
@@ -738,6 +797,11 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
 
     # 5. plugins_txt
     ptxt_label = spec.plugins_txt_name or "plugins.txt"
+    dup_ptxts = (
+        _find_plugins_txt_duplicates(paths.appdata_dir, ptxt_label)
+        if (paths is not None and pfx_exists)
+        else []
+    )
     if paths is None or paths.plugins_txt is None or not pfx_exists:
         checks.append(
             {
@@ -747,6 +811,21 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                 "message": f"Cannot check {ptxt_label} without a valid Proton prefix.",
                 "details": "",
                 "fixable": False,
+            }
+        )
+    elif dup_ptxts:
+        dup_names = ", ".join(p.name for p in dup_ptxts)
+        checks.append(
+            {
+                "id": "plugins_txt",
+                "title": f"{ptxt_label} (Load Order File)",
+                "status": "warn",
+                "message": (
+                    f"Case-colliding duplicate load order files detected in AppData ({dup_names}). "
+                    f"Fix will back up and remove wrong-cased duplicates and regenerate {ptxt_label}."
+                ),
+                "details": str(paths.appdata_dir),
+                "fixable": True,
             }
         )
     elif paths.plugins_txt.is_file():
@@ -778,6 +857,11 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
         )
 
     # 6. case_collisions
+    sf_docs_data: Path | None = None
+    sf_docs_loose: list[str] = []
+    if spec.id == "starfield" and paths is not None and pfx_exists:
+        sf_docs_data, sf_docs_loose = _find_starfield_docs_loose_files(paths.documents_dir)
+
     if paths is None or not paths.data_dir.is_dir():
         checks.append(
             {
@@ -791,7 +875,7 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
         )
     else:
         collisions = find_case_collisions(paths.data_dir)
-        if not collisions:
+        if not collisions and not sf_docs_loose:
             checks.append(
                 {
                     "id": "case_collisions",
@@ -802,18 +886,44 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                     "fixable": False,
                 }
             )
-        else:
+        elif collisions:
             preview = ", ".join(
                 f"{c['canonical']} / {' / '.join(c['duplicates'])}" for c in collisions[:5]
             )
+            msg = f"Found {len(collisions)} case-colliding folder group(s): {preview}."
+            details = str(paths.data_dir)
+            if sf_docs_loose:
+                sf_preview = ", ".join(sf_docs_loose[:3])
+                msg += (
+                    f" Also detected {len(sf_docs_loose)} loose mod file(s) in "
+                    f"Documents/My Games/Starfield/Data ({sf_preview}), which override game Data/."
+                )
+                details = f"{paths.data_dir} | {sf_docs_data}"
             checks.append(
                 {
                     "id": "case_collisions",
                     "title": "Linux Case-Collision Check",
                     "status": "warn",
-                    "message": f"Found {len(collisions)} case-colliding folder group(s): {preview}.",
-                    "details": str(paths.data_dir),
+                    "message": msg,
+                    "details": details,
                     "fixable": True,
+                }
+            )
+        else:
+            sf_preview = ", ".join(sf_docs_loose[:4])
+            more_suffix = f" (+{len(sf_docs_loose) - 4} more)" if len(sf_docs_loose) > 4 else ""
+            checks.append(
+                {
+                    "id": "case_collisions",
+                    "title": "Linux Case-Collision Check",
+                    "status": "warn",
+                    "message": (
+                        f"Found {len(sf_docs_loose)} loose mod file(s) in Documents/My Games/Starfield/Data "
+                        f"({sf_preview}{more_suffix}). Starfield loads files from Documents/Data ahead of the "
+                        "game Data/ folder, which can shadow or break deployed mods."
+                    ),
+                    "details": str(sf_docs_data),
+                    "fixable": False,
                 }
             )
 
@@ -902,14 +1012,30 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                 "fixable": False,
             }
         )
-    elif f4se_status["installed"] and f4se_status.get("fo3_anniversary_warning"):
+    elif f4se_status.get("fo3_anniversary_warning"):
+        game_ver = f4se_status.get("game_version") or "1.7.0.4"
+        if f4se_status["installed"]:
+            msg = (
+                f"FOSE is installed, but Fallout 3 Steam v{game_ver} requires the "
+                "Fallout Anniversary Patcher (Nexus #24913)."
+            )
+            details = str(f4se_status.get("loader_path") or "")
+        else:
+            msg = (
+                f"Fallout 3 Steam v{game_ver} is incompatible with stock FOSE — "
+                "apply the Fallout Anniversary Patcher (Nexus #24913) to enable FOSE."
+            )
+            details = (
+                "The post-2021 Fallout 3 Steam update (v1.7.0.4+) breaks FOSE. "
+                "Run the Fallout Anniversary Patcher (Nexus #24913) to downgrade Fallout3.exe to v1.7.0.3."
+            )
         checks.append(
             {
                 "id": "f4se",
                 "title": se_title,
                 "status": "warn",
-                "message": "FOSE is installed, but Fallout 3 Steam v1.7.0.4 requires the Fallout Anniversary Patcher (Nexus #24913).",
-                "details": str(f4se_status.get("loader_path") or ""),
+                "message": msg,
+                "details": details,
                 "fixable": False,
             }
         )
@@ -1127,7 +1253,32 @@ def _apply_single_fix(
         return config, {"fixed": True, **res}
 
     if check_id == "plugins_txt":
+        paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
+        removed_dups: list[str] = []
+        if paths is not None and paths.appdata_dir is not None and paths.appdata_dir.is_dir():
+            ptxt_label = spec.plugins_txt_name or "plugins.txt"
+            dups = _find_plugins_txt_duplicates(paths.appdata_dir, ptxt_label)
+            if dups:
+                keep = dups[0] if dups[0].name == ptxt_label else None
+                ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+                for dup in dups:
+                    if keep is not None and dup == keep:
+                        continue
+                    try:
+                        if dup.is_file() and not dup.is_symlink():
+                            os.chmod(dup, 0o644)
+                            backup_path = Path(f"{dup}.case_dup.bak.{ts}")
+                            if backup_path.exists():
+                                ts_us = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+                                backup_path = Path(f"{dup}.case_dup.bak.{ts_us}")
+                            shutil.copy2(dup, backup_path)
+                        dup.unlink(missing_ok=True)
+                        removed_dups.append(dup.name)
+                    except OSError:
+                        pass
         res = write_plugins_files(config, store)
+        if removed_dups:
+            res["removed_duplicates"] = removed_dups
         return config, {"fixed": bool(res.get("written")), **res}
 
     if check_id == "case_collisions":

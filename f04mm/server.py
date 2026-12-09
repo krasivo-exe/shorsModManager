@@ -408,11 +408,139 @@ class VaultLinkApp:
             self.store = target_store
             self.download_manager.store = target_store
             self.sessions.cleanup_all()
+            active_profile = target_store.get_active_profile()
         self.broker.publish(
             "game_changed",
-            {"game_id": spec.id, "game": game_spec_to_dict(spec)},
+            {
+                "game_id": spec.id,
+                "game": game_spec_to_dict(spec),
+                "active_profile": active_profile,
+            },
         )
         return self.build_status_payload()
+
+    def build_profiles_payload(self) -> dict[str, Any]:
+        profiles = self.store.list_profiles()
+        active = next((p for p in profiles if p.get("is_active")), None)
+        if active is None:
+            active = self.store.get_active_profile()
+            profiles = self.store.list_profiles()
+        return {
+            "game_id": self.active_game_id,
+            "active_profile_id": active["id"],
+            "active_profile": active,
+            "profiles": profiles,
+        }
+
+    def _finalize_profile_activation(
+        self,
+        *,
+        auto_deploy: bool | None = None,
+    ) -> dict[str, Any]:
+        cfg = self.config_mgr.get()
+        deploy_res = self._maybe_auto_deploy(cfg, force_deploy=auto_deploy)
+        needs_deploy = self.needs_deploy()
+        plugins_payload = scan_and_sync_plugins(cfg, self.store, persist=not needs_deploy)
+        plugins_payload["masterlist"] = get_masterlist_status(cfg.active_game)
+        profiles_data = self.build_profiles_payload()
+        self.broker.publish(
+            "profile_changed",
+            {
+                "game_id": cfg.active_game,
+                "active_profile_id": profiles_data["active_profile_id"],
+                "active_profile": profiles_data["active_profile"],
+                "needs_deploy": needs_deploy,
+            },
+        )
+        return {
+            "status": self.build_status_payload(),
+            "active_profile_id": profiles_data["active_profile_id"],
+            "active_profile": profiles_data["active_profile"],
+            "profiles": profiles_data["profiles"],
+            "mods": self.store.list_mods(),
+            "conflicts": detect_conflicts(self.store),
+            "plugins": plugins_payload,
+            "deploy": deploy_res,
+            "needs_deploy": needs_deploy,
+        }
+
+    def select_profile(
+        self,
+        profile_id: int,
+        *,
+        auto_deploy: bool | None = None,
+    ) -> dict[str, Any]:
+        """Activate a mod profile for the active game, optionally auto-deploy, and emit SSE."""
+        self.store.switch_profile(profile_id)
+        return self._finalize_profile_activation(auto_deploy=auto_deploy)
+
+    def auto_configure_games(
+        self,
+        *,
+        overwrite: bool = False,
+        game_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Discover installed Bethesda games and populate unconfigured/invalid game profiles."""
+        allowed_games: set[str] | None = None
+        if game_ids is not None:
+            if not isinstance(game_ids, list):
+                raise ValueError("'game_ids' must be a list of game IDs.")
+            allowed_games = {get_game(str(gid)).id for gid in game_ids}
+
+        discovered = discover_all_games()
+        with self._game_lock:
+            cfg = self.config_mgr.get()
+            original_active = cfg.active_game
+            configured_games: list[dict[str, Any]] = []
+
+            for spec in list_games():
+                if allowed_games is not None and spec.id not in allowed_games:
+                    continue
+                installs = discovered.get(spec.id) or []
+                if not installs:
+                    continue
+                best = installs[0]
+                gcfg = cfg.for_game(spec.id)
+                existing_install = (
+                    Path(gcfg.install_path).expanduser() if gcfg.install_path else None
+                )
+                has_valid_install = bool(
+                    existing_install and is_valid_game_dir(existing_install, spec.id)
+                )
+                if not overwrite and has_valid_install:
+                    continue
+
+                prof = dict(gcfg.games[spec.id])
+                prof["install_path"] = best.install_path
+                prof["proton_prefix"] = best.proton_prefix
+                cfg.games[spec.id] = prof
+                if spec.id == original_active:
+                    cfg.install_path = best.install_path
+                    cfg.proton_prefix = best.proton_prefix
+
+                configured_games.append(
+                    {
+                        "game_id": spec.id,
+                        "display_name": spec.display_name,
+                        "install_path": best.install_path,
+                        "proton_prefix": best.proton_prefix,
+                        "source": best.source,
+                        "version": best.version,
+                    }
+                )
+
+            if configured_games:
+                cfg.active_game = original_active
+                self.config_mgr.save(cfg)
+
+        status_payload = self.build_status_payload()
+        return {
+            "configured_count": len(configured_games),
+            "configured_games": configured_games,
+            "active_game": original_active,
+            "games": status_payload["games"],
+            "status": status_payload,
+        }
 
     def build_games_summary(self, *, discover: bool = False) -> list[dict[str, Any]]:
         """Build summary metadata for all supported Bethesda games for the Game Switcher."""
@@ -457,6 +585,7 @@ class VaultLinkApp:
         downloads = self.download_manager.list_downloads()
         active_dl = sum(1 for d in downloads if d.get("status") in ("queued", "downloading"))
         se_status = get_f4se_status(cfg)
+        profiles_data = self.build_profiles_payload()
         return {
             "app_name": APP_NAME,
             "display_name": APP_DISPLAY_NAME,
@@ -464,6 +593,9 @@ class VaultLinkApp:
             "active_game": spec.id,
             "game": game_spec_to_dict(spec),
             "games": self.build_games_summary(discover=False),
+            "active_profile_id": profiles_data["active_profile_id"],
+            "active_profile": profiles_data["active_profile"],
+            "profiles": profiles_data["profiles"],
             "config": cfg.to_public_dict(),
             "health": run_health_checks(cfg, self.store),
             "f4se": se_status,
@@ -488,6 +620,7 @@ class VaultLinkApp:
         res = self.download_manager.handle_nxm_uri(uri)
         res["game_id"] = self.active_game_id
         res["switched_game"] = switched_game
+        res["unsupported_domain"] = target_spec is None
         return res
 
     def get_nexus_client(self) -> NexusClient:
@@ -1295,6 +1428,8 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             if exc.manual_url:
                 extra["manual_url"] = exc.manual_url
             self._send_error_json(code, str(exc), **extra)
+        except LookupError as exc:
+            self._send_error_json(404, str(exc))
         except (ValueError, ArchiveError, FomodError, DeployError, SorterError) as exc:
             self._send_error_json(400, str(exc))
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -1346,6 +1481,10 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                     "games": self.app.build_games_summary(discover=do_discover),
                 },
             )
+            return
+
+        if path == "/api/profiles":
+            self._send_json(200, self.app.build_profiles_payload())
             return
 
         if path == "/api/status":
@@ -1480,7 +1619,9 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/plugins":
             cfg = self.app.config_mgr.get()
-            payload = scan_and_sync_plugins(cfg, self.app.store)
+            payload = scan_and_sync_plugins(
+                cfg, self.app.store, persist=not self.app.needs_deploy()
+            )
             payload["masterlist"] = get_masterlist_status(cfg.active_game)
             self._send_json(200, payload)
             return
@@ -1585,6 +1726,48 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("Missing 'game_id'.")
             status_payload = self.app.switch_game(game_id)
             self._send_json(200, status_payload)
+            return
+
+        if path == "/api/games/auto-configure":
+            overwrite = bool(body.get("overwrite", False))
+            game_ids = body.get("game_ids")
+            res = self.app.auto_configure_games(overwrite=overwrite, game_ids=game_ids)
+            self._send_json(200, res)
+            return
+
+        if path == "/api/profiles":
+            name = str(body.get("name") or "")
+            notes = str(body.get("notes") or "")
+            raw_clone = body.get("clone_from_id")
+            clone_from_id = int(raw_clone) if raw_clone not in (None, "") else None
+            blank = bool(body.get("blank", False))
+            activate = bool(body.get("activate", False))
+            auto_deploy = body.get("auto_deploy") if "auto_deploy" in body else None
+            auto_deploy_arg = bool(auto_deploy) if auto_deploy is not None else None
+            created = self.app.store.create_profile(
+                name=name,
+                notes=notes,
+                clone_from_id=clone_from_id,
+                blank=blank,
+                activate=activate,
+            )
+            if activate:
+                res = self.app._finalize_profile_activation(auto_deploy=auto_deploy_arg)
+                res["profile"] = res["active_profile"]
+                res["game_id"] = self.app.active_game_id
+                self._send_json(201, res)
+            else:
+                profiles_data = self.app.build_profiles_payload()
+                self._send_json(201, {"profile": created, **profiles_data})
+            return
+
+        m_prof_sel = re.fullmatch(r"/api/profiles/(\d+)/select", path)
+        if m_prof_sel:
+            profile_id = int(m_prof_sel.group(1))
+            auto_deploy = body.get("auto_deploy") if "auto_deploy" in body else None
+            auto_deploy_arg = bool(auto_deploy) if auto_deploy is not None else None
+            res = self.app.select_profile(profile_id, auto_deploy=auto_deploy_arg)
+            self._send_json(200, res)
             return
 
         if path == "/api/display":
@@ -1792,6 +1975,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                         "download": res["download"],
                         "game_id": res.get("game_id"),
                         "switched_game": res.get("switched_game", False),
+                        "unsupported_domain": res.get("unsupported_domain", False),
                     },
                 )
                 return
@@ -1822,7 +2006,13 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             matched_spec = get_game_by_nexus_domain(domain)
             domain_mismatch = bool(matched_spec and matched_spec.id != active_spec.id)
             is_premium = bool((cfg.nexus_user or {}).get("is_premium", False))
-            advice = analyze_nexus_mod(mod_data, files_list, cfg, self.app.store)
+            if domain_mismatch and matched_spec is not None:
+                advice_cfg = cfg.for_game(matched_spec.id)
+                advice_store = self.app.get_store(matched_spec.id)
+            else:
+                advice_cfg = cfg
+                advice_store = self.app.store
+            advice = analyze_nexus_mod(mod_data, files_list, advice_cfg, advice_store)
             self._send_json(
                 200,
                 {
@@ -2024,7 +2214,9 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             if bool(body.get("update_masterlist", False)):
                 update_loot_masterlist(game_id=cfg.active_game)
             loot_rules = load_cached_loot_rules(game_id=cfg.active_game)
-            synced = scan_and_sync_plugins(cfg, self.app.store)
+            synced = scan_and_sync_plugins(
+                cfg, self.app.store, persist=not self.app.needs_deploy()
+            )
             input_plugins = synced["plugins"]
             if isinstance(body.get("enabled_map"), dict):
                 emap = {str(k).lower(): bool(v) for k, v in body["enabled_map"].items()}
@@ -2053,11 +2245,13 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             if plugins_arg is not None and not isinstance(plugins_arg, list):
                 raise ValueError("'plugins' must be a list.")
             write_res = write_plugins_files(cfg, self.app.store, plugins_arg)
+            plugins_payload = scan_and_sync_plugins(cfg, self.app.store)
+            plugins_payload["masterlist"] = get_masterlist_status(cfg.active_game)
             self._send_json(
                 200,
                 {
                     "write": write_res,
-                    "plugins": scan_and_sync_plugins(cfg, self.app.store),
+                    "plugins": plugins_payload,
                 },
             )
             return
@@ -2136,9 +2330,23 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, res)
 
     def _handle_f4se_upload(self, qs: dict[str, list[str]]) -> None:
-        saved_path, _fields = self._save_uploaded_archive(qs, default_filename="f4se_upload.7z")
         cfg = self.app.config_mgr.get()
-        res = install_f4se_from_archive(saved_path, cfg, allow_mismatch=True)
+        spec = get_game(cfg.active_game)
+        default_name = f"{spec.se_name.lower()}_upload.7z"
+        saved_path, fields = self._save_uploaded_archive(qs, default_filename=default_name)
+        enable_shim_raw = (qs.get("enable_steam_shim") or [None])[0]
+        if enable_shim_raw is None and "enable_steam_shim" in fields:
+            enable_shim_raw = fields.get("enable_steam_shim")
+        enable_steam_shim = (
+            parse_bool_param(enable_shim_raw, default=False)
+            and bool(spec.se_supports_launcher_shim)
+        )
+        res = install_f4se_from_archive(
+            saved_path,
+            cfg,
+            allow_mismatch=True,
+            enable_steam_shim=enable_steam_shim,
+        )
         self.app.broker.publish("f4se_updated", res)
         self._send_json(
             200,
@@ -2152,6 +2360,22 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
     # ---------- PATCH Routes ----------
 
     def _route_patch(self, path: str, _qs: dict[str, list[str]]) -> None:
+        m_prof = re.fullmatch(r"/api/profiles/(\d+)", path)
+        if m_prof:
+            profile_id = int(m_prof.group(1))
+            body = self._read_json_body()
+            updated = self.app.store.update_profile(
+                profile_id,
+                name=body["name"] if "name" in body else None,
+                notes=body["notes"] if "notes" in body else None,
+            )
+            if updated is None:
+                self._send_error_json(404, f"Profile #{profile_id} not found.")
+                return
+            profiles_data = self.app.build_profiles_payload()
+            self._send_json(200, {"profile": updated, **profiles_data})
+            return
+
         m = re.fullmatch(r"/api/mods/(\d+)", path)
         if not m:
             self._send_error_json(404, f"Unknown endpoint: {path}")
@@ -2215,6 +2439,37 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             sid = urllib.parse.unquote(m_sess.group(1))
             deleted = self.app.sessions.delete(sid)
             self._send_json(200, {"deleted": deleted, "session_id": sid})
+            return
+
+        m_prof = re.fullmatch(r"/api/profiles/(\d+)", path)
+        if m_prof:
+            profile_id = int(m_prof.group(1))
+            raw_ad = (qs.get("auto_deploy") or [None])[0]
+            auto_deploy_arg = (
+                parse_bool_param(raw_ad, default=False)
+                if raw_ad is not None and raw_ad.strip() != ""
+                else None
+            )
+            del_res = self.app.store.delete_profile(profile_id)
+            if del_res["was_active"]:
+                act = self.app._finalize_profile_activation(auto_deploy=auto_deploy_arg)
+                self._send_json(
+                    200,
+                    {
+                        **del_res,
+                        **act,
+                        "game_id": self.app.active_game_id,
+                    },
+                )
+            else:
+                profiles_data = self.app.build_profiles_payload()
+                self._send_json(
+                    200,
+                    {
+                        **del_res,
+                        **profiles_data,
+                    },
+                )
             return
 
         m_mod = re.fullmatch(r"/api/mods/(\d+)", path)

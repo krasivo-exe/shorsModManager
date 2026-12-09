@@ -411,7 +411,8 @@ def _evaluate_requirements(
             satisfied = True
             satisfied_reason = f"Installed (Nexus #{rmid})"
         elif "address library" in rname_low and any(
-            f.startswith("version-") and f.endswith(".bin") for f in staged_files
+            f.lower().startswith(("version-", "versionlib-")) and f.lower().endswith(".bin")
+            for f in staged_files
         ):
             satisfied = True
             satisfied_reason = "Address Library database detected"
@@ -515,7 +516,8 @@ def _score_file_for_profile(
     profile: dict[str, Any],
     newest_ts: int,
 ) -> dict[str, Any]:
-    """Score a single Nexus file against the user's Fallout 4 runtime, DLCs, CC bundle, and mods."""
+    """Score a single Nexus file against the user's active Bethesda game runtime, DLCs, CC bundle, and mods."""
+    spec = get_game(profile.get("game_id") or DEFAULT_GAME_ID)
     fid = int(file_obj.get("file_id") or file_obj.get("id") or 0)
     cat = str(file_obj.get("category_name") or "").upper()
     name = str(file_obj.get("name") or "")
@@ -546,52 +548,112 @@ def _score_file_for_profile(
         score += 12
         reasons.append("Primary main file")
 
-    # 2. Runtime / Next-Gen vs Pre-Next-Gen matching
-    mentions_pre_ng = bool(
-        re.search(r"\b(pre[- ]?next[- ]?gen|old[- ]?gen|og\b|1\.10\.163|downgrad)", low)
-    )
-    mentions_ng = bool(
-        re.search(r"\b(next[- ]?gen|1\.10\.98\d|1\.11\.\d+|anniversary|\bng\b)", low)
-    ) and not mentions_pre_ng
+    # 2. Runtime version matching (game-specific)
+    if spec.id == "fallout4":
+        mentions_pre_ng = bool(
+            re.search(r"\b(pre[- ]?next[- ]?gen|old[- ]?gen|og\b|1\.10\.163|downgrad)", low)
+        )
+        mentions_ng = bool(
+            re.search(r"\b(next[- ]?gen|1\.10\.98\d|1\.11\.\d+|anniversary|\bng\b)", low)
+        ) and not mentions_pre_ng
 
-    if profile["is_next_gen"]:
-        if mentions_ng:
-            score += 45
-            reasons.append(f"Built for Next-Gen ({profile['short_version']})")
-        elif mentions_pre_ng:
-            score -= 60
-            warnings.append(f"Targets Pre-Next-Gen (1.10.163), you are on {profile['short_version']}")
-    elif profile["is_pre_next_gen"]:
-        if mentions_pre_ng:
-            score += 65
-            reasons.append("Built for Pre-Next-Gen (1.10.163)")
-            if cat == "OLD_VERSION":
-                score += 45  # On 1.10.163, the compatible build is often in OLD_VERSION!
-        elif mentions_ng:
-            score -= 65
-            warnings.append("Targets Next-Gen (1.10.980+), you are on 1.10.163")
+        if profile["is_next_gen"]:
+            if mentions_ng:
+                score += 45
+                reasons.append(f"Built for Next-Gen ({profile['short_version']})")
+            elif mentions_pre_ng:
+                score -= 60
+                warnings.append(f"Targets Pre-Next-Gen (1.10.163), you are on {profile['short_version']}")
+        elif profile["is_pre_next_gen"]:
+            if mentions_pre_ng:
+                score += 65
+                reasons.append("Built for Pre-Next-Gen (1.10.163)")
+                if cat == "OLD_VERSION":
+                    score += 45  # On 1.10.163, the compatible build is often in OLD_VERSION!
+            elif mentions_ng:
+                score -= 65
+                warnings.append("Targets Next-Gen (1.10.980+), you are on 1.10.163")
+    elif spec.id == "skyrimse":
+        mentions_both_se_ae = bool(
+            re.search(r"\b(?:se\s*[/&+]\s*ae|ae\s*[/&+]\s*se|se\s+and\s+ae|ae\s+and\s+se)\b", low)
+        )
+        low_no_skyrim_se = re.sub(r"\bskyrim\s+se\b", " ", low)
+        ae_versions_found = re.findall(r"\b(1\.6\.\d{2,4})\b", low)
+        mentions_ae_generic = bool(
+            re.search(r"\b(?:1\.6(?:\.x\b|\+)|anniversary(?:\s+edition)?\b|ae\b)", low)
+        )
+        mentions_ae = bool(ae_versions_found) or mentions_ae_generic
+        mentions_se_1597 = bool(
+            re.search(r"\b(?:1\.5\.97\b|1\.5\.x\b|pre[- ]?ae\b|pre[- ]?anniversary\b|downgrad)", low)
+        ) or (bool(re.search(r"\bse\b", low_no_skyrim_se)) and not mentions_ae)
+        is_dual = mentions_both_se_ae or (mentions_se_1597 and mentions_ae)
+        short_ver = str(profile.get("short_version") or "")
+
+        if profile["is_next_gen"]:
+            if is_dual:
+                score += 35
+                reasons.append(f"Supports Skyrim AE/SE ({short_ver or '1.6+'})")
+            elif mentions_ae:
+                if ae_versions_found and short_ver and re.fullmatch(r"1\.6\.\d+", short_ver):
+                    user_tuple = tuple(int(x) for x in short_ver.split(".")[:3])
+                    if short_ver in ae_versions_found:
+                        score += 55
+                        reasons.append(f"Matches Skyrim AE ({short_ver})")
+                    elif any(
+                        re.search(rf"\b{re.escape(v)}\s*(?:\+|and\s+(?:up|newer|above|higher)\b)", low)
+                        and user_tuple >= tuple(int(x) for x in v.split(".")[:3])
+                        for v in ae_versions_found
+                    ):
+                        score += 45
+                        reasons.append(f"Built for Skyrim AE ({short_ver})")
+                    else:
+                        uniq_vers = ", ".join(dict.fromkeys(ae_versions_found))
+                        score -= 30
+                        warnings.append(f"Targets Skyrim AE ({uniq_vers}), you are on {short_ver}")
+                else:
+                    score += 45
+                    reasons.append(f"Built for Skyrim AE ({short_ver or '1.6+'})")
+            elif mentions_se_1597:
+                score -= 60
+                warnings.append(f"Targets Skyrim SE (1.5.97), you are on {short_ver or '1.6+'}")
+        elif profile["is_pre_next_gen"]:
+            if is_dual:
+                score += 35
+                reasons.append("Supports Skyrim SE/AE (1.5.97)")
+            elif mentions_se_1597:
+                score += 65
+                reasons.append("Built for Skyrim SE (1.5.97)")
+                if cat == "OLD_VERSION":
+                    score += 45  # On 1.5.97, the compatible build is often in OLD_VERSION!
+            elif mentions_ae:
+                score -= 65
+                warnings.append("Targets Skyrim AE (1.6+), you are on 1.5.97")
 
     # 3. DLC matching
     mentions_all_dlc = bool(re.search(r"\b(all\s*dlcs?|goty|complete\s*edition|full\s*dlc)\b", low))
     mentions_no_dlc = bool(re.search(r"\b(no\s*dlcs?|without\s*dlc|vanilla\s*only|base\s*game\s*only)\b", low))
 
     mentioned_specific_dlcs: list[tuple[str, str]] = []
-    for rx, esm, canon in DLC_NAME_TO_ESM:
-        if rx.search(low):
-            mentioned_specific_dlcs.append((esm, canon))
+    for dlc_spec in spec.official_dlcs:
+        if re.search(dlc_spec.pattern, low, re.I):
+            mentioned_specific_dlcs.append((dlc_spec.esm, dlc_spec.display_name))
 
-    if profile["configured"]:
+    dlc_total = int(profile.get("dlc_total", len(spec.official_dlcs)))
+    if profile["configured"] and dlc_total > 0:
+        dlc_word = "DLC" if dlc_total == 1 else "DLCs"
         if profile["has_all_dlcs"]:
             if mentions_all_dlc:
                 score += 25
-                reasons.append("Matches All 6 DLCs")
+                reasons.append(f"Matches All {dlc_total} {dlc_word}")
             elif mentions_no_dlc:
                 score -= 22
-                warnings.append("No-DLC edition (you own all 6 DLCs)")
+                warnings.append(f"No-DLC edition (you own all {dlc_total} {dlc_word})")
         else:
             if mentions_all_dlc:
                 score -= 35
-                warnings.append(f"Requires all 6 DLCs (you have {profile['dlc_count']}/6)")
+                warnings.append(
+                    f"Requires all {dlc_total} {dlc_word} (you have {profile['dlc_count']}/{dlc_total})"
+                )
             elif mentions_no_dlc:
                 score += 25
                 reasons.append("No DLC required")
@@ -602,27 +664,34 @@ def _score_file_for_profile(
                 score -= 30
                 warnings.append(f"Requires missing DLC: {', '.join(missing_spec)}")
 
-    # 4. Next-Gen CC Bundle matching
-    mentions_no_cc = bool(re.search(r"\b(no\s*(?:ng\s*)?cc|without\s*cc)\b", low))
-    mentions_ng_cc = bool(
-        re.search(r"\b(next[- ]?gen\s*cc|cc\s*bundle|with\s*cc|enclave\s*remnants)\b", low)
-    ) and not mentions_no_cc
-
-    if profile["configured"]:
-        if profile["has_next_gen_cc"]:
-            if mentions_ng_cc:
-                score += 22
-                reasons.append("Matches Next-Gen CC bundle")
-            elif mentions_no_cc:
-                score -= 15
-                warnings.append("No-CC variant (you have the Next-Gen CC bundle)")
+    # 4. Bundled Creation Club content matching (FO4 Next-Gen CC / SSE AE Free CC)
+    if spec.bundled_cc_plugins:
+        cc_label = spec.bundled_cc_label or "Next-Gen CC"
+        mentions_no_cc = bool(re.search(r"\b(no\s*(?:ng\s*)?cc|without\s*cc)\b", low))
+        if spec.id == "fallout4":
+            cc_pattern = r"\b(next[- ]?gen\s*cc|cc\s*bundle|with\s*cc|enclave\s*remnants)\b"
         else:
-            if mentions_ng_cc:
-                score -= 30
-                warnings.append("Requires Next-Gen CC bundle (not detected)")
-            elif mentions_no_cc:
-                score += 18
-                reasons.append("Does not require Next-Gen CC")
+            cc_pattern = (
+                r"\b(ae\s*(?:free\s*)?cc|cc\s*bundle|with\s*cc|creation\s*club\s*bundle|"
+                r"rare\s*curios|saints\s*and\s*seducers)\b"
+            )
+        mentions_ng_cc = bool(re.search(cc_pattern, low)) and not mentions_no_cc
+
+        if profile["configured"]:
+            if profile["has_next_gen_cc"]:
+                if mentions_ng_cc:
+                    score += 22
+                    reasons.append(f"Matches {cc_label} bundle")
+                elif mentions_no_cc:
+                    score -= 15
+                    warnings.append(f"No-CC variant (you have the {cc_label} bundle)")
+            else:
+                if mentions_ng_cc:
+                    score -= 30
+                    warnings.append(f"Requires {cc_label} bundle (not detected)")
+                elif mentions_no_cc:
+                    score += 18
+                    reasons.append(f"Does not require {cc_label}")
 
     # 5. Compatibility patch detection (for OPTIONAL / UPDATE files matching installed mods)
     is_patch_file = bool(re.search(r"\b(patch|compat|compatibility|hotfix|translation|spanish|french|german|russian|chinese|japanese|korean|polish|italian|portuguese|esp\s*replacer)\b", low))
@@ -679,10 +748,11 @@ def analyze_nexus_mod(
     *,
     fetch_requirements_live: bool = True,
 ) -> dict[str, Any]:
-    """Analyze a Nexus mod's requirements and recommend the best file(s) for the user's local Fallout 4 setup."""
+    """Analyze a Nexus mod's requirements and recommend the best file(s) for the user's local game setup."""
     profile = build_local_profile(config, store)
+    spec = get_game(profile.get("game_id") or DEFAULT_GAME_ID)
     mod_id = int(mod_info.get("mod_id") or 0)
-    domain = str(mod_info.get("domain_name") or GAME_DOMAIN)
+    domain = str(mod_info.get("domain_name") or profile.get("nexus_domain") or GAME_DOMAIN)
 
     if fetch_requirements_live and mod_id > 0:
         raw_reqs = fetch_nexus_requirements(mod_id, domain, api_key=config.nexus_api_key)
@@ -712,15 +782,16 @@ def analyze_nexus_mod(
 
     # Pick #1 recommended primary file:
     # Always prefer MAIN files over OPTIONAL / UPDATE / MISCELLANEOUS patches.
-    # Only consider OLD_VERSION as primary candidate when user is on Pre-Next-Gen (1.10.163)
-    # and an OLD_VERSION file explicitly targets 1.10.163 while MAIN targets Next-Gen.
+    # Only consider OLD_VERSION as primary candidate when user is on Pre-Next-Gen (FO4 1.10.163)
+    # or Skyrim SE (1.5.97) and an OLD_VERSION file explicitly targets it while MAIN targets newer builds.
     recommended_file: dict[str, Any] | None = None
     if scored:
         main_candidates = [x for x in scored if x["category"] == "MAIN"]
         if profile["is_pre_next_gen"]:
             pre_ng_olds = [
                 x for x in scored
-                if x["category"] == "OLD_VERSION" and any("1.10.163" in r for r in x["reasons"])
+                if x["category"] == "OLD_VERSION"
+                and any(("1.10.163" in r or "1.5.97" in r) for r in x["reasons"])
             ]
             pool = main_candidates + pre_ng_olds if (main_candidates or pre_ng_olds) else scored
         else:
@@ -739,6 +810,7 @@ def analyze_nexus_mod(
 
     # Pick recommended optional patches / updates (to install AFTER the main file!)
     recommended_extras: list[dict[str, Any]] = []
+    cc_label = spec.bundled_cc_label or "Next-Gen CC"
     for item in scored:
         if recommended_file and item["file_id"] == recommended_file["file_id"]:
             continue
@@ -746,9 +818,10 @@ def analyze_nexus_mod(
             continue
         item_low = f"{item['name']} {item['file_name']}".lower()
         is_ng_cc_patch = (
-            profile["has_next_gen_cc"]
+            bool(spec.bundled_cc_plugins)
+            and profile["has_next_gen_cc"]
             and item["category"] in ("OPTIONAL", "UPDATE")
-            and bool(re.search(r"(next[- ]?gen\s*cc|cc\s*bundle)", item_low))
+            and bool(re.search(r"(next[- ]?gen\s*cc|ae\s*(?:free\s*)?cc|cc\s*bundle|creation\s*club)", item_low))
         )
         if item["category"] == "UPDATE":
             recommended_extras.append(
@@ -756,7 +829,7 @@ def analyze_nexus_mod(
             )
         elif is_ng_cc_patch:
             recommended_extras.append(
-                {**item, "extra_reason": "Matches your Next-Gen CC Bundle (install after main file)"}
+                {**item, "extra_reason": f"Matches your {cc_label} Bundle (install after main file)"}
             )
         elif item["matched_installed_mods"]:
             recommended_extras.append(

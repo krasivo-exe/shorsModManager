@@ -1,4 +1,4 @@
-/* VaultLink — Fallout 4 Mod Manager for Linux
+/* VaultLink — Bethesda Mod Manager for Linux
  * Tactical Dark Desktop UI — Zero external dependencies
  */
 
@@ -264,6 +264,89 @@ html, body {
 .game-switcher-item-meta {
   font-size: 10.5px;
   color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.switcher-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 250px;
+  overflow-y: auto;
+}
+
+.switcher-menu-divider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 4px 2px;
+}
+
+.switcher-menu-action {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--emerald);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.switcher-menu-action:hover {
+  background: var(--emerald-bg);
+  border-color: var(--emerald-border);
+}
+
+/* Per-Game Mod Profile Switcher */
+.profile-switcher {
+  position: relative;
+  margin-bottom: 12px;
+}
+
+.profile-switcher-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.profile-switcher-btn:hover,
+.profile-switcher-btn[aria-expanded="true"] {
+  border-color: var(--blue-border);
+  background: var(--bg-elevated);
+}
+
+.profile-switcher-btn[aria-expanded="true"] .game-switcher-caret {
+  transform: rotate(180deg);
+}
+
+.profile-switcher-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--blue);
+}
+
+.profile-count-pill {
+  font-size: 10px;
+  padding: 1px 6px;
   flex-shrink: 0;
 }
 
@@ -2509,6 +2592,215 @@ select.input optgroup {
 
 .mod-file-row:last-child { border-bottom: none; }
 
+/* Profile Manager Modal */
+.profile-create-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.profile-create-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.profile-create-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.profile-create-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.profiles-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 2px 2px 0;
+}
+
+.profiles-manager-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.profile-row {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  padding: 11px 13px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.profile-row.is-active {
+  border-color: var(--emerald-border);
+  background: linear-gradient(90deg, rgba(52, 211, 153, 0.08), var(--bg-elevated) 42%);
+}
+
+.profile-row-main {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.profile-row-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.profile-row-name {
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.profile-row-notes {
+  font-size: 12.2px;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.profile-row-meta {
+  font-size: 11.2px;
+  color: var(--text-dim);
+}
+
+.profile-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.profile-inline-edit {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.profile-inline-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 8px;
+}
+
+.profile-inline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Scan All Bethesda Games Modal */
+.games-scan-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.games-scan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 460px;
+  overflow-y: auto;
+}
+
+.game-scan-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.game-scan-card.is-active {
+  border-color: var(--emerald-border);
+}
+
+.game-scan-card.is-detected {
+  border-color: var(--blue-border);
+}
+
+.game-scan-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.game-scan-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.game-scan-name {
+  font-weight: 700;
+  font-size: 13.8px;
+  color: var(--text);
+}
+
+.game-scan-paths {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-size: 11.6px;
+}
+
+.game-scan-path-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.game-scan-path-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 /* Confirm Dialog */
 .confirm-check {
   display: flex;
@@ -2599,7 +2891,9 @@ select.input optgroup {
   .f4se-summary-grid,
   .install-meta-grid,
   .fomod-split,
-  .nexus-mod-hero {
+  .nexus-mod-hero,
+  .profile-create-grid,
+  .profile-inline-grid {
     grid-template-columns: 1fr;
   }
   .nexus-mod-body {

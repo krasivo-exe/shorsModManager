@@ -1,4 +1,4 @@
-/* VaultLink — Fallout 4 Mod Manager for Linux
+/* VaultLink — Bethesda Mod Manager for Linux
  * Vanilla ES2020+ SPA — Zero external dependencies
  */
 "use strict";
@@ -9,7 +9,7 @@
   const TAB_META = {
     setup: {
       title: "Setup & Health",
-      subtitle: "Fallout 4 Linux installation & 9-point modding readiness diagnostics",
+      subtitle: "Bethesda game Linux installation & modding readiness diagnostics",
     },
     mods: {
       title: "Installed Mods",
@@ -17,7 +17,7 @@
     },
     nexus: {
       title: "Nexus Mods",
-      subtitle: "API authentication, mod lookup, NXM links, and trending Fallout 4 mods",
+      subtitle: "API authentication, mod lookup, NXM links, and trending mods",
     },
     downloads: {
       title: "Downloads & Manual Import",
@@ -25,7 +25,7 @@
     },
     plugins: {
       title: "Plugins (Load Order)",
-      subtitle: "Inspect .esm / .esl / .esp masters and sync plugins.txt inside Proton",
+      subtitle: "Inspect .esm / .esl / .esp masters and sync load order inside Proton",
     },
     settings: {
       title: "Settings",
@@ -46,6 +46,9 @@
     activeGameId: "fallout4",
     activeGame: null,
     games: [],
+    activeProfileId: null,
+    activeProfile: null,
+    profiles: [],
     status: null,
     config: {},
     health: null,
@@ -122,6 +125,15 @@
       mod: null,
       files: [],
       search: "",
+    },
+    profilesModal: {
+      open: false,
+      editingId: null,
+    },
+    gamesScanModal: {
+      open: false,
+      loading: false,
+      games: [],
     },
     confirmResolver: null,
     dragModId: null,
@@ -318,6 +330,8 @@
       supports_esl: true,
       supports_medium_masters: false,
       max_full_plugins: 254,
+      dlc_total: 6,
+      bundled_cc_label: "Next-Gen CC",
       se_name: "F4SE",
       se_full_name: "Fallout 4 Script Extender",
       se_loader_exe: "f4se_loader.exe",
@@ -334,13 +348,21 @@
     if (tabName === "setup") {
       return {
         title: "Setup & Health",
-        subtitle: `${g.display_name} Linux installation & 9-point modding readiness diagnostics`,
+        subtitle: `${g.display_name} Linux installation & modding readiness diagnostics`,
       };
     }
     if (tabName === "nexus") {
       return {
         title: "Nexus Mods",
         subtitle: `API authentication, mod lookup, NXM links, and trending ${g.display_name} mods`,
+      };
+    }
+    if (tabName === "plugins") {
+      const ptxt = g.plugins_txt_name || "plugins.txt";
+      const exts = g.supports_esl ? ".esm / .esl / .esp" : ".esm / .esp";
+      return {
+        title: "Plugins (Load Order)",
+        subtitle: `Inspect ${exts} masters and sync ${ptxt} inside Proton`,
       };
     }
     return TAB_META[tabName] || TAB_META.setup;
@@ -365,10 +387,17 @@
     if ($("topbar-title")) $("topbar-title").textContent = meta.title;
     if ($("topbar-subtitle")) $("topbar-subtitle").textContent = meta.subtitle;
 
+    if ($("pill-game-profile")) {
+      $("pill-game-profile").title = `Detected ${gName} runtime, DLCs, and Creation Club status`;
+    }
+
     if ($("btn-launch-f4se-top-label")) $("btn-launch-f4se-top-label").textContent = `Launch ${seName}`;
     if ($("btn-launch-f4se-card-label")) $("btn-launch-f4se-card-label").textContent = `Launch via ${seName}`;
     if ($("btn-f4se-uninstall")) $("btn-f4se-uninstall").textContent = `Uninstall ${seName}`;
     if ($("btn-f4se-install-official-label")) $("btn-f4se-install-official-label").textContent = `Auto-Install ${seName}`;
+    if ($("f4se-release-select")) {
+      $("f4se-release-select").setAttribute("aria-label", `Select official ${seName} release`);
+    }
 
     if ($("setup-card-title")) $("setup-card-title").textContent = `${gName} Installation & Proton Prefix`;
     if ($("setup-card-subtitle")) $("setup-card-subtitle").textContent = `Point VaultLink to your Steam/Heroic ${gName} folder and Proton compatdata prefix.`;
@@ -383,7 +412,8 @@
     if ($("se-stat-dll-label")) $("se-stat-dll-label").textContent = `Installed ${seName} DLL(s)`;
 
     const shimRow = $("f4se-steam-shim-row");
-    const shimCbLabel = $("f4se-install-enable-shim") ? $("f4se-install-enable-shim").closest("label") : null;
+    const shimCb = $("f4se-install-enable-shim");
+    const shimCbLabel = shimCb ? shimCb.closest("label") : null;
     if (g.se_supports_launcher_shim && g.launcher_exe_name) {
       if (shimRow) shimRow.classList.remove("hidden");
       if (shimCbLabel) shimCbLabel.classList.remove("hidden");
@@ -396,6 +426,7 @@
     } else {
       if (shimRow) shimRow.classList.add("hidden");
       if (shimCbLabel) shimCbLabel.classList.add("hidden");
+      if (shimCb) shimCb.checked = false;
     }
     if ($("se-launch-opt-label")) {
       const prefixLabel = g.se_supports_launcher_shim ? "Alternative: Non-Destructive Steam Launch Option" : "Required: Steam Launch Option (No Launcher Exe)";
@@ -436,6 +467,16 @@
       $("health-summary-subtitle").textContent = `Verifying ${gName} executable, INI setup, Proton prefix, and Linux modding tools.`;
     }
 
+    if ($("mods-deploy-banner-text")) {
+      $("mods-deploy-banner-text").innerHTML = `<strong>Deployment needed:</strong> Your staged mod list or priority order has unapplied changes. Deploy to sync <code class="mono">Data/</code> and <code class="mono">${escapeHtml(ptxtName)}</code>.`;
+    }
+    if ($("btn-mods-check-deps")) {
+      $("btn-mods-check-deps").title = `Audit all enabled mods for missing plugin masters, ${seName}, DLCs, and Nexus requirements`;
+    }
+
+    if ($("nexus-auth-subtitle")) {
+      $("nexus-auth-subtitle").innerHTML = `Authenticate with your Personal API Key to browse ${escapeHtml(gName)} mods, inspect files, and download directly or via <code class="mono">nxm://</code> links.`;
+    }
     if ($("nexus-lookup-subtitle")) {
       $("nexus-lookup-subtitle").innerHTML = `Paste any ${escapeHtml(gName)} Nexus URL, numeric mod ID (e.g. <code class="mono">${escapeHtml(String(exId))}</code>), or an <code class="mono">nxm://</code> Mod Manager link.`;
     }
@@ -443,8 +484,25 @@
       $("nexus-lookup-input").placeholder = `https://www.nexusmods.com/${domain}/mods/${exId}  or  ${exId}  or  nxm://${domain}/...`;
     }
     if ($("nexus-trending-title")) $("nexus-trending-title").textContent = `Trending ${gName} Mods`;
+
     if ($("plugins-card-subtitle")) {
       $("plugins-card-subtitle").innerHTML = `Manage active plugins and write ${escapeHtml(gName)}'s <code class="mono">${escapeHtml(ptxtName)}</code> and <code class="mono">loadorder.txt</code>.`;
+    }
+    if ($("btn-plugins-loot-update")) {
+      $("btn-plugins-loot-update").title = `Download latest community ${gName} LOOT masterlist`;
+    }
+    if ($("btn-plugins-autosort")) {
+      $("btn-plugins-autosort").title = `Auto-sort plugins using TES4 masters, LOOT rules, and ${gShort} heuristics`;
+    }
+    if ($("plugins-txt-label")) $("plugins-txt-label").textContent = `${ptxtName} Path`;
+    if ($("plugins-lock-label")) {
+      $("plugins-lock-label").title = `Sets chmod 444 on ${ptxtName} to prevent ${gName} from resetting your load order`;
+    }
+    if ($("plugins-unsaved-text")) {
+      $("plugins-unsaved-text").innerHTML = `You have unsaved load order changes. Click <strong>Save Load Order</strong> to write <code class="mono">${escapeHtml(ptxtName)}</code>.`;
+    }
+    if ($("plugins-empty-desc")) {
+      $("plugins-empty-desc").textContent = `Configure your ${gName} installation directory in Setup & Health and deploy mods to manage plugins.`;
     }
     if ($("plugins-light-stat")) $("plugins-light-stat").classList.toggle("hidden", !g.supports_esl);
     if ($("plugins-medium-stat")) $("plugins-medium-stat").classList.toggle("hidden", !g.supports_medium_masters);
@@ -454,13 +512,19 @@
     if ($("settings-deploy-subtitle")) {
       $("settings-deploy-subtitle").innerHTML = `Control how staged mod files are linked into ${escapeHtml(gName)}'s <code class="mono">Data/</code> directory.`;
     }
+    if ($("settings-lock-plugins-title")) {
+      $("settings-lock-plugins-title").innerHTML = `Lock <code class="mono">${escapeHtml(ptxtName)}</code> Read-Only`;
+    }
+    if ($("modal-profiles-title")) {
+      $("modal-profiles-title").textContent = `Mod Profiles — ${gName}`;
+    }
   }
 
   function renderGameSwitcher() {
     const g = activeGame();
     const nameEl = $("game-switcher-name");
     const dotEl = $("game-switcher-dot");
-    const menuEl = $("game-switcher-menu");
+    const listEl = $("game-switcher-list") || $("game-switcher-menu");
     if (nameEl) nameEl.textContent = g.display_name || "Fallout 4";
 
     const gamesList = Array.isArray(state.games) && state.games.length > 0 ? state.games : [g];
@@ -471,8 +535,8 @@
       }`;
     }
 
-    if (menuEl) {
-      menuEl.innerHTML = gamesList
+    if (listEl) {
+      listEl.innerHTML = gamesList
         .map((item) => {
           const dotCls = item.valid_install ? "dot-ok" : item.configured ? "dot-warn" : "";
           const modMeta = item.mods_count > 0 ? `${item.mods_count} mod${item.mods_count === 1 ? "" : "s"}` : item.valid_install ? "Ready" : "";
@@ -501,8 +565,718 @@
     if (btn) btn.setAttribute("aria-expanded", "false");
   }
 
+  function closeProfileSwitcherMenu() {
+    const btn = $("profile-switcher-btn");
+    const menu = $("profile-switcher-menu");
+    if (menu) menu.classList.add("hidden");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  function applyProfilesPayload(data) {
+    if (!data || typeof data !== "object") return;
+    if (Array.isArray(data.profiles)) {
+      state.profiles = data.profiles;
+    }
+    if (data.active_profile_id !== undefined && data.active_profile_id !== null) {
+      state.activeProfileId = data.active_profile_id;
+    }
+    if (data.active_profile && typeof data.active_profile === "object") {
+      state.activeProfile = data.active_profile;
+      if (state.activeProfile.id !== undefined && state.activeProfile.id !== null) {
+        state.activeProfileId = state.activeProfile.id;
+      }
+    } else if (Array.isArray(state.profiles) && state.profiles.length > 0) {
+      const found =
+        state.profiles.find((p) => p.is_active) ||
+        state.profiles.find((p) => String(p.id) === String(state.activeProfileId)) ||
+        state.profiles[0];
+      state.activeProfile = found || null;
+      if (found) state.activeProfileId = found.id;
+    }
+  }
+
+  function renderProfileSwitcher() {
+    const nameEl = $("profile-switcher-name");
+    const countEl = $("profile-switcher-count");
+    const listEl = $("profile-switcher-list");
+
+    const profiles = Array.isArray(state.profiles) ? state.profiles : [];
+    const active =
+      state.activeProfile ||
+      profiles.find((p) => p.is_active) ||
+      profiles.find((p) => String(p.id) === String(state.activeProfileId)) ||
+      profiles[0] ||
+      null;
+
+    if (nameEl) {
+      nameEl.textContent = (active && active.name) || "Default";
+    }
+    if (countEl) {
+      const enabled =
+        active && active.enabled_mods_count !== undefined
+          ? Number(active.enabled_mods_count)
+          : state.mods.filter((m) => m.enabled).length;
+      const total =
+        active && active.total_mods_count !== undefined
+          ? Number(active.total_mods_count)
+          : state.mods.length;
+      countEl.textContent = `${enabled}/${total}`;
+      countEl.title = `${enabled} enabled of ${total} staged mod(s) in this profile`;
+    }
+
+    if (listEl) {
+      if (profiles.length === 0) {
+        listEl.innerHTML = `<div class="muted small" style="padding:6px 8px;">Default profile</div>`;
+      } else {
+        listEl.innerHTML = profiles
+          .map((p) => {
+            const isAct = Boolean(p.is_active || (active && String(p.id) === String(active.id)));
+            const en = Number(p.enabled_mods_count ?? 0);
+            const tot = Number(p.total_mods_count ?? 0);
+            return `
+              <button
+                class="game-switcher-item ${isAct ? "active" : ""}"
+                type="button"
+                role="option"
+                aria-selected="${isAct ? "true" : "false"}"
+                data-switch-profile="${escapeHtml(String(p.id))}"
+              >
+                <span class="game-status-dot ${isAct ? "dot-ok" : ""}"></span>
+                <span class="game-switcher-item-name">${escapeHtml(p.name || "Unnamed")}</span>
+                <span class="game-switcher-item-meta mono">${en}/${tot}</span>
+              </button>
+            `;
+          })
+          .join("");
+      }
+    }
+  }
+
+  async function applyProfileSwitchData(data) {
+    if (!data || typeof data !== "object") return;
+    applyProfilesPayload(data);
+
+    if (data.status && typeof data.status === "object") {
+      state.status = data.status;
+      if (data.status.config) state.config = data.status.config;
+      if (data.status.health) state.health = data.status.health;
+      if (data.status.f4se) state.f4se = data.status.f4se;
+      if (data.status.deployed_count !== undefined) {
+        state.deployedCount = Number(data.status.deployed_count || 0);
+      }
+      if (typeof data.status.needs_deploy === "boolean") {
+        state.needsDeploy = data.status.needs_deploy;
+      }
+      applyProfilesPayload(data.status);
+    }
+
+    if (typeof data.needs_deploy === "boolean") {
+      state.needsDeploy = data.needs_deploy;
+    }
+    if (data.deploy && typeof data.deploy === "object" && data.deploy.deployed_count !== undefined) {
+      state.deployedCount = Number(data.deploy.deployed_count || 0);
+    }
+
+    let hasMods = false;
+    if (Array.isArray(data.mods)) {
+      state.mods = data.mods;
+      hasMods = true;
+    } else if (data.mods && typeof data.mods === "object" && Array.isArray(data.mods.mods)) {
+      state.mods = data.mods.mods;
+      if (data.mods.conflicts) state.conflicts = data.mods.conflicts;
+      hasMods = true;
+    }
+    if (data.conflicts && typeof data.conflicts === "object") {
+      state.conflicts = data.conflicts;
+    }
+
+    let hasPlugins = false;
+    if (data.plugins) {
+      applyPluginsPayload(data.plugins, { resetLootNotes: true });
+      state.pluginsDirty = false;
+      hasPlugins = true;
+    }
+
+    renderProfileSwitcher();
+    if (state.profilesModal.open) renderProfilesModal();
+    if (hasMods) renderMods();
+    if (hasPlugins) renderPlugins();
+    renderHealth();
+    renderF4se();
+    applyStatusUI();
+
+    const refreshTasks = [];
+    if (!hasMods) refreshTasks.push(loadMods());
+    if (!hasPlugins) refreshTasks.push(loadPlugins());
+    if (!data.status) refreshTasks.push(loadStatus());
+    if (refreshTasks.length > 0) {
+      await Promise.allSettled(refreshTasks);
+    }
+  }
+
+  async function loadProfiles() {
+    try {
+      const data = await apiFetch("/api/profiles");
+      applyProfilesPayload(data);
+      renderProfileSwitcher();
+      if (state.profilesModal.open) {
+        renderProfilesModal();
+      }
+    } catch (err) {
+      toast("Failed to Load Profiles", err.message, "error");
+    }
+  }
+
+  async function selectProfile(profileId, { autoDeploy = null, triggerBtn = null } = {}) {
+    closeProfileSwitcherMenu();
+    if (profileId === null || profileId === undefined || profileId === "") return;
+    if (String(profileId) === String(state.activeProfileId)) return;
+
+    const shouldDeploy =
+      autoDeploy !== null
+        ? Boolean(autoDeploy)
+        : Boolean(state.config && state.config.auto_deploy_on_change);
+
+    if (triggerBtn) {
+      setButtonLoading(triggerBtn, true, shouldDeploy ? "Switching & Deploying..." : "Switching...");
+    }
+    try {
+      const data = await apiFetch(`/api/profiles/${encodeURIComponent(String(profileId))}/select`, {
+        method: "POST",
+        body: { auto_deploy: shouldDeploy },
+      });
+      await applyProfileSwitchData(data);
+      const activeName = (state.activeProfile && state.activeProfile.name) || "Profile";
+      const dep = data.deploy;
+      const warnings = dep && Array.isArray(dep.warnings) ? dep.warnings : [];
+      if (warnings.length > 0) {
+        toast(`Switched to "${activeName}"`, `Deployed with warning: ${warnings[0]}`, "warn", 6000);
+      } else if (dep && dep.deployed_count !== undefined) {
+        toast(`Switched to "${activeName}"`, `Deployed ${dep.deployed_count} file(s) to ${activeGame().display_name} Data/.`, "ok", 3800);
+      } else {
+        toast(
+          `Switched to "${activeName}"`,
+          state.needsDeploy ? "Click Deploy Mods to sync Data/." : "Profile active.",
+          "ok",
+          3500
+        );
+      }
+    } catch (err) {
+      if (err.status === 409 && err.data && err.data.missing_dependencies && err.data.dependency_report) {
+        await Promise.allSettled([loadStatus(), loadMods(), loadPlugins(), loadProfiles()]);
+        openDependencyGateModal(err.data.dependency_report, {
+          title: "Profile Switched — Missing Dependencies Before Deploy",
+          proceedLabel: "Deploy Anyway",
+          onProceed: () => deployMods(null, { ignoreMissingDeps: true }),
+        });
+      } else {
+        toast("Profile Switch Failed", err.message, "error", 6000);
+      }
+    } finally {
+      if (triggerBtn) setButtonLoading(triggerBtn, false);
+    }
+  }
+
+  function openProfilesModal() {
+    closeProfileSwitcherMenu();
+    closeGameSwitcherMenu();
+    state.profilesModal.open = true;
+    state.profilesModal.editingId = null;
+
+    const autoDeployCb = $("profiles-auto-deploy-toggle");
+    if (autoDeployCb) {
+      autoDeployCb.checked = Boolean(state.config && state.config.auto_deploy_on_change);
+    }
+    if ($("modal-profiles-title")) {
+      $("modal-profiles-title").textContent = `Mod Profiles — ${activeGame().display_name}`;
+    }
+
+    renderProfilesModal();
+    $("modal-profiles").classList.remove("hidden");
+    loadProfiles();
+  }
+
+  function closeProfilesModal() {
+    $("modal-profiles").classList.add("hidden");
+    state.profilesModal.open = false;
+    state.profilesModal.editingId = null;
+  }
+
+  function renderProfilesModal() {
+    const listEl = $("profiles-manager-list");
+    const countEl = $("profiles-manager-count");
+    const sourceSel = $("profile-create-source");
+    if (!listEl) return;
+
+    const profiles = Array.isArray(state.profiles) ? state.profiles : [];
+    const active =
+      state.activeProfile ||
+      profiles.find((p) => p.is_active) ||
+      profiles.find((p) => String(p.id) === String(state.activeProfileId)) ||
+      profiles[0] ||
+      null;
+    const activeIdStr = active ? String(active.id) : "";
+    const autoDeploy = Boolean($("profiles-auto-deploy-toggle") && $("profiles-auto-deploy-toggle").checked);
+
+    if (countEl) {
+      countEl.textContent = `${profiles.length} profile${profiles.length === 1 ? "" : "s"} for ${activeGame().short_name || activeGame().display_name}`;
+    }
+
+    if (sourceSel) {
+      const prevVal = sourceSel.value || "__current__";
+      const otherProfiles = profiles.filter((p) => String(p.id) !== activeIdStr);
+      const opts = [
+        `<option value="__current__">Clone Current Profile (${escapeHtml((active && active.name) || "Default")})</option>`,
+        `<option value="__blank__">Blank Profile (All Mods Disabled)</option>`,
+      ];
+      if (otherProfiles.length > 0) {
+        opts.push(
+          `<optgroup label="Clone Existing Profile">${otherProfiles
+            .map(
+              (p) =>
+                `<option value="${escapeHtml(String(p.id))}">Clone: ${escapeHtml(p.name)} (${Number(p.enabled_mods_count ?? 0)}/${Number(p.total_mods_count ?? 0)})</option>`
+            )
+            .join("")}</optgroup>`
+        );
+      }
+      sourceSel.innerHTML = opts.join("");
+      const stillValid = Array.from(sourceSel.options).some((o) => o.value === prevVal);
+      sourceSel.value = stillValid ? prevVal : "__current__";
+    }
+
+    if (profiles.length === 0) {
+      listEl.innerHTML = `<div class="empty-inline muted">No profiles loaded yet.</div>`;
+      return;
+    }
+
+    const disableDelete = profiles.length <= 1;
+    const editingIdStr =
+      state.profilesModal.editingId !== null && state.profilesModal.editingId !== undefined
+        ? String(state.profilesModal.editingId)
+        : "";
+
+    listEl.innerHTML = profiles
+      .map((p) => {
+        const pidStr = String(p.id);
+        const isActive = Boolean(p.is_active || pidStr === activeIdStr);
+        const isEditing = editingIdStr !== "" && pidStr === editingIdStr;
+        const en = Number(p.enabled_mods_count ?? 0);
+        const tot = Number(p.total_mods_count ?? 0);
+        const updated = formatDate(p.updated_at || p.created_at);
+
+        if (isEditing) {
+          return `
+            <div class="profile-row ${isActive ? "is-active" : ""}" data-profile-row="${escapeHtml(pidStr)}">
+              <form class="profile-inline-edit" data-profile-edit-form="${escapeHtml(pidStr)}">
+                <div class="profile-inline-grid">
+                  <div class="form-field">
+                    <label>Profile Name</label>
+                    <input type="text" class="input" data-inline-name maxlength="80" required value="${escapeHtml(p.name || "")}" />
+                  </div>
+                  <div class="form-field">
+                    <label>Notes</label>
+                    <input type="text" class="input" data-inline-notes maxlength="500" value="${escapeHtml(p.notes || "")}" placeholder="Optional notes..." />
+                  </div>
+                </div>
+                <div class="profile-inline-actions">
+                  <button type="button" class="btn btn-secondary btn-xs btn-profile-cancel-edit">Cancel</button>
+                  <button type="submit" class="btn btn-primary btn-xs btn-profile-save-edit">Save</button>
+                </div>
+              </form>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="profile-row ${isActive ? "is-active" : ""}" data-profile-row="${escapeHtml(pidStr)}">
+            <div class="profile-row-main">
+              <div class="profile-row-header">
+                <span class="profile-row-name">${escapeHtml(p.name || "Unnamed")}</span>
+                ${isActive ? `<span class="pill pill-ok">ACTIVE</span>` : ""}
+                <span class="pill pill-muted mono">${en}/${tot} mods</span>
+              </div>
+              ${p.notes ? `<div class="profile-row-notes">${escapeHtml(p.notes)}</div>` : ""}
+              ${updated ? `<div class="profile-row-meta">Updated ${escapeHtml(updated)}</div>` : ""}
+            </div>
+            <div class="profile-row-actions">
+              ${
+                !isActive
+                  ? `<button type="button" class="btn btn-primary btn-xs btn-profile-switch" data-profile-id="${escapeHtml(pidStr)}">${autoDeploy ? "Switch &amp; Deploy" : "Switch"}</button>`
+                  : ""
+              }
+              <button type="button" class="btn btn-secondary btn-xs btn-profile-clone" data-profile-id="${escapeHtml(pidStr)}">Clone</button>
+              <button type="button" class="btn btn-secondary btn-xs btn-profile-rename" data-profile-id="${escapeHtml(pidStr)}">Rename</button>
+              <button type="button" class="btn btn-danger-outline btn-xs btn-profile-delete" data-profile-id="${escapeHtml(pidStr)}" ${disableDelete ? 'disabled title="At least one profile must exist"' : ""}>Delete</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function handleCreateProfile(e) {
+    e.preventDefault();
+    const nameInput = $("profile-create-name");
+    const notesInput = $("profile-create-notes");
+    const sourceSel = $("profile-create-source");
+    const activateCb = $("profile-create-activate");
+    const autoDeployCb = $("profiles-auto-deploy-toggle");
+    const btn = $("btn-profile-create");
+
+    const name = nameInput ? nameInput.value.trim() : "";
+    const notes = notesInput ? notesInput.value.trim() : "";
+    if (!name) {
+      toast("Profile Name Required", "Enter a name for the new profile.", "warn");
+      if (nameInput) nameInput.focus();
+      return;
+    }
+
+    const sourceVal = sourceSel ? sourceSel.value : "__current__";
+    const activate = Boolean(activateCb && activateCb.checked);
+    const autoDeploy = Boolean(autoDeployCb && autoDeployCb.checked);
+
+    const body = {
+      name,
+      notes,
+      activate,
+      auto_deploy: activate ? autoDeploy : false,
+    };
+    if (sourceVal === "__blank__") {
+      body.blank = true;
+    } else if (sourceVal === "__current__") {
+      body.blank = false;
+      if (state.activeProfileId !== null && state.activeProfileId !== undefined) {
+        body.clone_from_id = state.activeProfileId;
+      }
+    } else {
+      body.blank = false;
+      const srcProf = state.profiles.find((p) => String(p.id) === sourceVal);
+      body.clone_from_id = srcProf ? srcProf.id : sourceVal;
+    }
+
+    setButtonLoading(btn, true, "Creating...");
+    try {
+      const data = await apiFetch("/api/profiles", {
+        method: "POST",
+        body,
+      });
+      if (nameInput) nameInput.value = "";
+      if (notesInput) notesInput.value = "";
+      if (activate) {
+        await applyProfileSwitchData(data);
+      } else {
+        applyProfilesPayload(data);
+        renderProfileSwitcher();
+        renderProfilesModal();
+      }
+      const createdName = (data.profile && data.profile.name) || name;
+      toast(
+        "Profile Created",
+        activate ? `Created and switched to "${createdName}".` : `Created profile "${createdName}".`,
+        "ok"
+      );
+    } catch (err) {
+      toast("Create Profile Failed", err.message, "error", 6000);
+    } finally {
+      setButtonLoading(btn, false);
+    }
+  }
+
+  function prefillCloneProfile(profileId) {
+    const prof = state.profiles.find((p) => String(p.id) === String(profileId));
+    if (!prof) return;
+    const nameInput = $("profile-create-name");
+    const notesInput = $("profile-create-notes");
+    const sourceSel = $("profile-create-source");
+    const copyName = `${prof.name} (Copy)`.slice(0, 80);
+
+    if (nameInput) nameInput.value = copyName;
+    if (notesInput) notesInput.value = prof.notes || "";
+    if (sourceSel) {
+      const isAct = Boolean(prof.is_active || String(prof.id) === String(state.activeProfileId));
+      sourceSel.value = isAct ? "__current__" : String(prof.id);
+    }
+    if (nameInput) {
+      nameInput.focus();
+      nameInput.select();
+    }
+  }
+
+  async function saveProfileInlineEdit(profileId, formEl) {
+    const nameInp = formEl.querySelector("[data-inline-name]");
+    const notesInp = formEl.querySelector("[data-inline-notes]");
+    const saveBtn = formEl.querySelector(".btn-profile-save-edit");
+    const name = nameInp ? nameInp.value.trim() : "";
+    const notes = notesInp ? notesInp.value.trim() : "";
+    if (!name) {
+      toast("Profile Name Required", "Profile name cannot be empty.", "warn");
+      if (nameInp) nameInp.focus();
+      return;
+    }
+
+    setButtonLoading(saveBtn, true, "Saving...");
+    try {
+      const data = await apiFetch(`/api/profiles/${encodeURIComponent(String(profileId))}`, {
+        method: "PATCH",
+        body: { name, notes },
+      });
+      state.profilesModal.editingId = null;
+      applyProfilesPayload(data);
+      renderProfileSwitcher();
+      renderProfilesModal();
+      toast("Profile Updated", `Saved "${(data.profile && data.profile.name) || name}".`, "ok", 3000);
+    } catch (err) {
+      toast("Update Profile Failed", err.message, "error", 6000);
+      setButtonLoading(saveBtn, false);
+    }
+  }
+
+  async function deleteProfileById(profileId, triggerBtn = null) {
+    const prof = state.profiles.find((p) => String(p.id) === String(profileId));
+    if (!prof) return;
+    if (state.profiles.length <= 1) {
+      toast("Cannot Delete Profile", "At least one profile must remain for each game.", "warn");
+      return;
+    }
+
+    const res = await confirmDialog({
+      title: `Delete Profile "${prof.name}"?`,
+      message: `This permanently deletes the "${prof.name}" profile's mod list and load order configuration. Your staged mod files on disk will NOT be deleted and remain available in all other profiles.`,
+      confirmText: "Delete Profile",
+      danger: true,
+    });
+    if (!res.confirmed) return;
+
+    const autoDeploy = Boolean($("profiles-auto-deploy-toggle") && $("profiles-auto-deploy-toggle").checked);
+    if (triggerBtn) setButtonLoading(triggerBtn, true, "Deleting...");
+    try {
+      const data = await apiFetch(
+        `/api/profiles/${encodeURIComponent(String(profileId))}?auto_deploy=${autoDeploy ? 1 : 0}`,
+        { method: "DELETE" }
+      );
+      if (String(state.profilesModal.editingId) === String(profileId)) {
+        state.profilesModal.editingId = null;
+      }
+      if (data.was_active) {
+        await applyProfileSwitchData(data);
+      } else {
+        applyProfilesPayload(data);
+        renderProfileSwitcher();
+        renderProfilesModal();
+      }
+      toast("Profile Deleted", `Deleted "${prof.name}". Staged mod files were kept intact.`, "ok");
+    } catch (err) {
+      toast("Delete Profile Failed", err.message, "error", 6000);
+    } finally {
+      if (triggerBtn) setButtonLoading(triggerBtn, false);
+    }
+  }
+
+  // ================= SCAN ALL BETHESDA GAMES MODAL =================
+
+  function openGamesScanModal() {
+    closeGameSwitcherMenu();
+    closeProfileSwitcherMenu();
+    state.gamesScanModal.open = true;
+    $("modal-games-scan").classList.remove("hidden");
+    scanAllBethesdaGames();
+  }
+
+  function closeGamesScanModal() {
+    $("modal-games-scan").classList.add("hidden");
+    state.gamesScanModal.open = false;
+  }
+
+  async function scanAllBethesdaGames() {
+    const listEl = $("games-scan-list");
+    const summaryEl = $("games-scan-summary");
+    const autoBtn = $("btn-games-auto-configure");
+    const refreshBtn = $("btn-games-scan-refresh");
+
+    state.gamesScanModal.loading = true;
+    if (summaryEl) summaryEl.textContent = "Scanning Steam, Flatpak Steam, Heroic, and Proton libraries...";
+    if (listEl) listEl.innerHTML = `<div class="empty-inline muted">Scanning all supported Bethesda games...</div>`;
+    if (autoBtn) autoBtn.disabled = true;
+    setButtonLoading(refreshBtn, true, "Scanning...");
+
+    try {
+      const data = await apiFetch("/api/games?discover=1");
+      const games = Array.isArray(data.games) ? data.games : [];
+      state.gamesScanModal.games = games;
+      if (games.length > 0) {
+        state.games = games;
+        renderGameSwitcher();
+      }
+      renderGamesScanModal();
+    } catch (err) {
+      if (summaryEl) summaryEl.textContent = "Scan failed.";
+      if (listEl) {
+        listEl.innerHTML = `<div class="empty-inline" style="color:var(--crimson);">${escapeHtml(err.message)}</div>`;
+      }
+      toast("Scan All Games Failed", err.message, "error");
+    } finally {
+      state.gamesScanModal.loading = false;
+      setButtonLoading(refreshBtn, false);
+    }
+  }
+
+  function renderGamesScanModal() {
+    const listEl = $("games-scan-list");
+    const summaryEl = $("games-scan-summary");
+    const autoBtn = $("btn-games-auto-configure");
+    if (!listEl) return;
+
+    const games = Array.isArray(state.gamesScanModal.games) ? state.gamesScanModal.games : [];
+    const configuredCount = games.filter((g) => g.valid_install).length;
+    const newlyDetected = games.filter(
+      (g) => !g.valid_install && Array.isArray(g.discovered_installs) && g.discovered_installs.length > 0
+    );
+    const totalDetected = games.filter(
+      (g) => g.valid_install || (Array.isArray(g.discovered_installs) && g.discovered_installs.length > 0)
+    ).length;
+
+    if (summaryEl) {
+      summaryEl.textContent = `${configuredCount} configured · ${newlyDetected.length} newly detected · ${totalDetected} of ${games.length} Bethesda games found.`;
+    }
+    if (autoBtn && !autoBtn.dataset.origHtml) {
+      autoBtn.disabled = newlyDetected.length === 0;
+      autoBtn.textContent =
+        newlyDetected.length > 0
+          ? `Configure All Detected (${newlyDetected.length})`
+          : "All Detected Games Configured";
+    }
+
+    if (games.length === 0) {
+      listEl.innerHTML = `<div class="empty-inline muted">No games returned from server.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = games
+      .map((g) => {
+        const isActive = Boolean(g.active || g.id === state.activeGameId);
+        const discovered = Array.isArray(g.discovered_installs) ? g.discovered_installs : [];
+        const hasValid = Boolean(g.valid_install);
+        const isDetected = !hasValid && discovered.length > 0;
+        const statusBadge = hasValid
+          ? `<span class="pill pill-ok">Configured</span>`
+          : isDetected
+            ? `<span class="pill pill-blue">Detected</span>`
+            : g.configured
+              ? `<span class="pill pill-warn">Invalid Path</span>`
+              : `<span class="pill pill-muted">Not Found</span>`;
+
+        const pathsRows = [];
+        if (g.install_path) {
+          pathsRows.push(`
+            <div class="game-scan-path-row">
+              <div class="game-scan-path-head">
+                <span class="pill ${hasValid ? "pill-ok" : "pill-warn"}">Configured Path</span>
+              </div>
+              <div class="mono truncate" title="${escapeHtml(g.install_path)}">${escapeHtml(g.install_path)}</div>
+              ${
+                g.proton_prefix
+                  ? `<div class="muted truncate" title="${escapeHtml(g.proton_prefix)}">Proton: <span class="mono">${escapeHtml(g.proton_prefix)}</span></div>`
+                  : ""
+              }
+            </div>
+          `);
+        }
+
+        for (const inst of discovered) {
+          if (g.install_path && inst.install_path === g.install_path) continue;
+          pathsRows.push(`
+            <div class="game-scan-path-row">
+              <div class="game-scan-path-head">
+                <span class="pill pill-blue">${escapeHtml(inst.source || "Detected")}</span>
+                ${inst.version && inst.version !== "unknown" ? `<span class="pill pill-muted mono">v${escapeHtml(inst.version)}</span>` : ""}
+              </div>
+              <div class="mono truncate" title="${escapeHtml(inst.install_path || "")}">${escapeHtml(inst.install_path || "")}</div>
+              ${
+                inst.proton_prefix
+                  ? `<div class="muted truncate" title="${escapeHtml(inst.proton_prefix)}">Proton: <span class="mono">${escapeHtml(inst.proton_prefix)}</span></div>`
+                  : ""
+              }
+            </div>
+          `);
+        }
+
+        const modMeta = Number(g.mods_count || 0) > 0
+          ? `<span class="pill pill-muted mono">${Number(g.mods_count)} mod${Number(g.mods_count) === 1 ? "" : "s"}</span>`
+          : "";
+
+        return `
+          <div class="game-scan-card ${isActive ? "is-active" : isDetected ? "is-detected" : ""}">
+            <div class="game-scan-card-top">
+              <div class="game-scan-title-row">
+                <span class="game-status-dot ${hasValid ? "dot-ok" : isDetected || g.configured ? "dot-warn" : ""}"></span>
+                <span class="game-scan-name">${escapeHtml(g.display_name || g.id)}</span>
+                ${statusBadge}
+                ${isActive ? `<span class="pill pill-ok">ACTIVE</span>` : ""}
+                ${modMeta}
+              </div>
+              <div class="btn-group">
+                ${
+                  isDetected
+                    ? `<button type="button" class="btn btn-secondary btn-xs btn-scan-configure-one" data-game-id="${escapeHtml(g.id)}">Configure</button>`
+                    : ""
+                }
+                <button type="button" class="btn ${isActive ? "btn-secondary" : "btn-primary"} btn-xs btn-scan-switch-game" data-game-id="${escapeHtml(g.id)}" ${isActive ? "disabled" : ""}>${isActive ? "Current" : "Switch"}</button>
+              </div>
+            </div>
+            ${
+              pathsRows.length > 0
+                ? `<div class="game-scan-paths">${pathsRows.join("")}</div>`
+                : `<div class="muted small">Not detected in Steam, Flatpak Steam, or Heroic libraries. Switch to this game to browse manually.</div>`
+            }
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function autoConfigureGames(gameIds = null, triggerBtn = null) {
+    const btn = triggerBtn || $("btn-games-auto-configure");
+    setButtonLoading(btn, true, "Configuring...");
+    try {
+      const body = { overwrite: false };
+      if (Array.isArray(gameIds) && gameIds.length > 0) {
+        body.game_ids = gameIds;
+      }
+      const data = await apiFetch("/api/games/auto-configure", {
+        method: "POST",
+        body,
+      });
+      if (Array.isArray(data.games)) {
+        state.games = data.games;
+        renderGameSwitcher();
+      }
+      const count = Number(data.configured_count || 0);
+      const names = Array.isArray(data.configured_games)
+        ? data.configured_games
+            .map((item) => (typeof item === "string" ? item : item && (item.display_name || item.name || item.id)))
+            .filter(Boolean)
+        : [];
+      if (count > 0) {
+        toast(
+          "Games Configured",
+          `Configured ${count} game(s)${names.length ? `: ${names.join(", ")}` : ""}.`,
+          "ok",
+          5000
+        );
+      } else {
+        toast("No Changes Needed", "All detected Bethesda games are already configured.", "info");
+      }
+      await Promise.allSettled([loadStatus(), scanAllBethesdaGames()]);
+    } catch (err) {
+      toast("Auto-Configure Failed", err.message, "error", 6000);
+    } finally {
+      setButtonLoading(btn, false);
+    }
+  }
+
   async function switchGame(gameId, { silent = false } = {}) {
     closeGameSwitcherMenu();
+    closeProfileSwitcherMenu();
     if (!gameId || gameId === state.activeGameId) return;
     try {
       const data = await apiFetch("/api/games/select", {
@@ -518,6 +1292,11 @@
       state.f4se = data.f4se || null;
       state.needsDeploy = Boolean(data.needs_deploy);
       state.deployedCount = Number(data.deployed_count || 0);
+      state.profiles = [];
+      state.activeProfile = null;
+      state.activeProfileId = null;
+      state.profilesModal.editingId = null;
+      applyProfilesPayload(data);
 
       // Reset per-game transient UI caches
       state.f4seReleases = [];
@@ -532,6 +1311,8 @@
 
       applyGameBranding();
       renderGameSwitcher();
+      renderProfileSwitcher();
+      if (state.profilesModal.open) renderProfilesModal();
       applyStatusUI();
       renderHealth();
       renderF4se();
@@ -551,6 +1332,7 @@
       }
       applyStatusUI();
       renderGameSwitcher();
+      renderProfileSwitcher();
 
       if (!silent) {
         toast("Switched Game", `Now managing ${activeGame().display_name}.`, "ok", 3000);
@@ -617,9 +1399,12 @@
       }
       state.needsDeploy = Boolean(data.needs_deploy);
       state.deployedCount = Number(data.deployed_count || 0);
+      applyProfilesPayload(data);
 
       applyGameBranding();
       renderGameSwitcher();
+      renderProfileSwitcher();
+      if (state.profilesModal.open) renderProfilesModal();
       applyStatusUI();
       renderHealth();
       renderF4se();
@@ -670,12 +1455,27 @@
       }
     }
 
-    // Mods badge
+    // Mods badge & live active profile mod count
     const enabledCount = st.enabled_mods_count ?? state.mods.filter((m) => m.enabled).length;
     const totalMods = st.mods_count ?? state.mods.length;
     const modsBadge = $("badge-mods");
     modsBadge.textContent = `${enabledCount}/${totalMods}`;
     modsBadge.className = `nav-badge mono ${state.needsDeploy ? "badge-warn" : ""}`;
+    if (state.activeProfile) {
+      state.activeProfile.enabled_mods_count = enabledCount;
+      state.activeProfile.total_mods_count = totalMods;
+    }
+    if (Array.isArray(state.profiles) && state.activeProfileId !== null && state.activeProfileId !== undefined) {
+      const pEntry = state.profiles.find((p) => String(p.id) === String(state.activeProfileId));
+      if (pEntry) {
+        pEntry.enabled_mods_count = enabledCount;
+        pEntry.total_mods_count = totalMods;
+      }
+    }
+    const profCountEl = $("profile-switcher-count");
+    if (profCountEl) {
+      profCountEl.textContent = `${enabledCount}/${totalMods}`;
+    }
 
     // Downloads badge
     const activeDls =
@@ -837,6 +1637,7 @@
     fill.className = `progress-fill ${errCount > 0 ? "has-err" : warnCount > 0 ? "has-warn" : ""}`;
 
     // Game info pills
+    const g = activeGame();
     const metaStrip = $("setup-game-meta");
     const gi = h.game_info || {};
     const metaPills = [];
@@ -847,26 +1648,32 @@
       metaPills.push(`<span class="pill pill-muted mono">v${escapeHtml(gi.version)}</span>`);
     }
     if (gi.version && gi.version !== "unknown") {
-      const dlcCount = Number(gi.dlc_count || 0);
-      const dlcTotal = Number(gi.dlc_total || 6);
-      metaPills.push(
-        dlcCount === dlcTotal
-          ? `<span class="pill pill-ok">All ${dlcTotal} DLCs</span>`
-          : `<span class="pill pill-muted">DLCs ${dlcCount}/${dlcTotal}</span>`
-      );
-      const ngCount = Number(gi.next_gen_cc_count || 0);
-      const ngTotal = Number(gi.next_gen_cc_total || 9);
-      metaPills.push(
-        gi.has_next_gen_cc
-          ? `<span class="pill pill-ok" title="Next-Gen Creation Club bundle detected (${ngCount}/${ngTotal} CC plugins)">Next-Gen CC Bundle ✓ (${ngCount}/${ngTotal})</span>`
-          : `<span class="pill pill-muted" title="Next-Gen Creation Club plugins not detected in Data/">No Next-Gen CC Bundle</span>`
-      );
+      const dlcCount = Number(gi.dlc_count ?? 0);
+      const dlcTotal = Number(gi.dlc_total ?? g.dlc_total ?? 0);
+      if (dlcTotal > 0) {
+        metaPills.push(
+          dlcCount === dlcTotal
+            ? `<span class="pill pill-ok">All ${dlcTotal} DLCs</span>`
+            : `<span class="pill pill-muted">DLCs ${dlcCount}/${dlcTotal}</span>`
+        );
+      }
+      const ngCount = Number(gi.next_gen_cc_count ?? 0);
+      const ngTotal = Number(gi.next_gen_cc_total ?? 0);
+      if (ngTotal > 0) {
+        const ccLabel = gi.bundled_cc_label || g.bundled_cc_label || "Creation Club Bundle";
+        metaPills.push(
+          gi.has_next_gen_cc
+            ? `<span class="pill pill-ok" title="${escapeHtml(ccLabel)} detected (${ngCount}/${ngTotal} CC plugins)">${escapeHtml(ccLabel)} ✓ (${ngCount}/${ngTotal})</span>`
+            : `<span class="pill pill-muted" title="${escapeHtml(ccLabel)} plugins not detected in Data/">No ${escapeHtml(ccLabel)}</span>`
+        );
+      }
     }
     if (gi.f4se_installed !== undefined) {
+      const seLabel = gi.se_name || g.se_name || "Script Extender";
       metaPills.push(
         gi.f4se_installed
-          ? `<span class="pill pill-blue">F4SE ${gi.f4se_version ? escapeHtml("v" + gi.f4se_version) : "Detected"}</span>`
-          : `<span class="pill pill-muted">F4SE Not Found</span>`
+          ? `<span class="pill pill-blue">${escapeHtml(seLabel)} ${gi.f4se_version ? escapeHtml("v" + gi.f4se_version) : "Detected"}</span>`
+          : `<span class="pill pill-muted">${escapeHtml(seLabel)} Not Found</span>`
       );
     }
     metaStrip.innerHTML = metaPills.join("");
@@ -942,6 +1749,9 @@
   }
 
   async function runDiscover() {
+    const g = activeGame();
+    const gName = g.display_name || "game";
+    const exeName = g.exe_name || "game executable";
     const btn = $("btn-discover");
     setButtonLoading(btn, true, "Scanning...");
     try {
@@ -951,11 +1761,11 @@
       if (installs.length === 0) {
         wrap.innerHTML = `
           <div class="alert-banner alert-warn" style="grid-column: 1 / -1;">
-            <span>No Fallout 4 installations were automatically found in Steam, Flatpak Steam, or Heroic libraries. Use <strong>Browse</strong> to locate <code class="mono">Fallout4.exe</code> manually.</span>
+            <span>No ${escapeHtml(gName)} installations were automatically found in Steam, Flatpak Steam, or Heroic libraries. Use <strong>Browse</strong> to locate <code class="mono">${escapeHtml(exeName)}</code> manually.</span>
           </div>
         `;
         wrap.classList.remove("hidden");
-        toast("Auto-Discover", "No Fallout 4 installs found automatically.", "warn");
+        toast("Auto-Discover", `No ${gName} installs found automatically.`, "warn");
         return;
       }
 
@@ -980,7 +1790,7 @@
         .join("");
       wrap.classList.remove("hidden");
       wrap._installs = installs;
-      toast("Auto-Discover", `Found ${installs.length} Fallout 4 installation(s).`, "ok");
+      toast("Auto-Discover", `Found ${installs.length} ${gName} installation(s).`, "ok");
     } catch (err) {
       toast("Auto-Discover Failed", err.message, "error");
     } finally {
@@ -1008,7 +1818,7 @@
       loadF4seStatus();
       loadF4seReleases(false);
       loadDisplaySettings(false);
-      toast("Paths Saved", "Fallout 4 paths updated and readiness checks re-run.", "ok");
+      toast("Paths Saved", `${activeGame().display_name} paths updated and readiness checks re-run.`, "ok");
     } catch (err) {
       toast("Failed to Save Paths", err.message, "error");
     } finally {
@@ -1125,7 +1935,7 @@
           : `${d.prefs_ini_path} (will be created on save)`;
         hint.title = d.prefs_ini_path;
       } else {
-        hint.textContent = "Configure Fallout 4 Install Directory & Proton Prefix above first.";
+        hint.textContent = `Configure ${activeGame().display_name} Install Directory & Proton Prefix above first.`;
         hint.title = "";
       }
     }
@@ -1136,12 +1946,13 @@
   }
 
   async function loadDisplaySettings(showToast = false) {
+    const prefsName = activeGame().prefs_ini_name || "Prefs.ini";
     try {
       const data = await apiFetch("/api/display");
       state.display = data;
       renderDisplaySettings();
       if (showToast) {
-        toast("Display Settings Reloaded", `Loaded ${data.width}×${data.height} (${data.mode}) from Fallout4Prefs.ini.`, "info");
+        toast("Display Settings Reloaded", `Loaded ${data.width}×${data.height} (${data.mode}) from ${prefsName}.`, "info");
       }
     } catch (err) {
       if (showToast) {
@@ -1151,6 +1962,7 @@
   }
 
   async function saveDisplaySettings() {
+    const prefsName = activeGame().prefs_ini_name || "Prefs.ini";
     const btn = $("btn-display-save");
     const wInp = $("display-width");
     const hInp = $("display-height");
@@ -1176,7 +1988,7 @@
       renderDisplaySettings();
       toast(
         "Display Settings Saved",
-        `Updated Fallout4Prefs.ini to ${data.width}×${data.height} (${data.mode}).`,
+        `Updated ${prefsName} to ${data.width}×${data.height} (${data.mode}).`,
         "ok"
       );
     } catch (err) {
@@ -1215,6 +2027,7 @@
   }
 
   async function loadF4seReleases(showFeedback = false) {
+    const seName = activeGame().se_name || "Script Extender";
     const btn = $("btn-f4se-fetch-releases");
     if (showFeedback) {
       setButtonLoading(btn, true, "Fetching...");
@@ -1234,11 +2047,11 @@
       renderF4seReleases();
       if (showFeedback) {
         if (data.fetch_error) {
-          toast("F4SE Releases (Offline Catalog)", data.fetch_error, "warn", 5500);
+          toast(`${seName} Releases (Offline Catalog)`, data.fetch_error, "warn", 5500);
         } else {
           toast(
-            "F4SE Releases Updated",
-            `Loaded ${state.f4seReleases.length} official F4SE release(s).`,
+            `${seName} Releases Updated`,
+            `Loaded ${state.f4seReleases.length} official ${seName} release(s).`,
             "ok",
             3000
           );
@@ -1283,6 +2096,9 @@
     // Do not clobber active in-flight loading state
     if (btn.dataset.origHtml) return;
 
+    const g = activeGame();
+    const gName = g.display_name || "game";
+    const seName = g.se_name || "Script Extender";
     const configured = Boolean(state.f4se && state.f4se.game_configured);
     const hasNexus = Boolean(state.config && state.config.has_nexus_api_key);
     const loaded = Boolean(state.f4seReleasesMeta && state.f4seReleasesMeta.loaded);
@@ -1293,23 +2109,23 @@
 
     if (!configured) {
       disabled = true;
-      reason = "Configure your Fallout 4 Install Directory first.";
+      reason = `Configure your ${gName} Install Directory first.`;
     } else if (!loaded || !rel) {
       disabled = true;
-      reason = "Click 'Fetch Releases' to load available F4SE versions first.";
+      reason = `Click 'Fetch Releases' to load available ${seName} versions first.`;
     } else if (rel.download_type === "external") {
       disabled = true;
-      reason = "Sign in to Nexus Mods (then click 'Fetch Releases') to auto-install F4SE, or use 'Install from Local .7z / .zip'.";
+      reason = `Sign in to Nexus Mods (then click 'Fetch Releases') to auto-install ${seName}, or use 'Install from Local .7z / .zip'.`;
     } else if (rel.download_type === "nexus" && !hasNexus) {
       disabled = true;
-      reason = "Sign in to Nexus Mods first to download this F4SE release.";
+      reason = `Sign in to Nexus Mods first to download this ${seName} release.`;
     } else if (rel.download_type === "direct" && !rel.url) {
       disabled = true;
       reason = "Selected release has no direct download URL.";
     }
 
     btn.disabled = disabled;
-    btn.title = reason || "Download and install the selected F4SE release into your Fallout 4 root directory";
+    btn.title = reason || `Download and install the selected ${seName} release into your ${gName} root directory`;
 
     if (hint && disabled && reason) {
       hint.textContent = reason;
@@ -1321,12 +2137,16 @@
     const hint = $("f4se-releases-hint");
     if (!sel) return;
 
+    const g = activeGame();
+    const gShort = g.short_name || g.display_name || "Game";
+    const seName = g.se_name || "Script Extender";
+    const seModId = (state.f4se && state.f4se.nexus_mod_id) || g.se_nexus_mod_id || "";
     const releases = state.f4seReleases || [];
     const meta = state.f4seReleasesMeta || {};
     const prevIdx = sel.value;
 
     if (releases.length === 0) {
-      sel.innerHTML = `<option value="">No releases loaded — click Fetch Releases</option>`;
+      sel.innerHTML = `<option value="">No ${escapeHtml(seName)} releases loaded — click Fetch Releases</option>`;
     } else {
       const recIdx = releases.findIndex((r) => r.recommended);
       const defaultIdx = recIdx >= 0 ? String(recIdx) : "0";
@@ -1335,8 +2155,8 @@
         .map((rel, idx) => {
           const baseLabel =
             rel.label ||
-            `F4SE ${rel.f4se_version || "?"}${rel.runtime_version ? ` (FO4 ${rel.runtime_version})` : ""}`;
-          const text = rel.recommended ? `★ ${baseLabel} [Matches your FO4]` : baseLabel;
+            `${seName} ${rel.f4se_version || "?"}${rel.runtime_version ? ` (${gShort} ${rel.runtime_version})` : ""}`;
+          const text = rel.recommended ? `★ ${baseLabel} [Matches your ${gShort}]` : baseLabel;
           return `<option value="${idx}">${escapeHtml(text)}</option>`;
         })
         .join("");
@@ -1353,9 +2173,9 @@
       if (meta.fetch_error && !meta.live_fetched) {
         hint.textContent = `Could not reach release servers (${meta.fetch_error})`;
       } else if (srcList) {
-        hint.textContent = `Live from ${srcList}${meta.game_runtime ? ` · FO4 ${meta.game_runtime}` : ""}`;
-      } else if (meta.loaded && !meta.nexus_connected) {
-        hint.textContent = `Connect Nexus Mods for direct #42147 file list${meta.game_runtime ? ` · FO4 ${meta.game_runtime}` : ""}`;
+        hint.textContent = `Live from ${srcList}${meta.game_runtime ? ` · ${gShort} ${meta.game_runtime}` : ""}`;
+      } else if (meta.loaded && !meta.nexus_connected && seModId) {
+        hint.textContent = `Connect Nexus Mods for direct #${seModId} file list${meta.game_runtime ? ` · ${gShort} ${meta.game_runtime}` : ""}`;
       } else {
         hint.textContent = "";
       }
@@ -1479,13 +2299,13 @@
       }
     }
 
-    // Installed F4SE DLLs
+    // Installed Script Extender DLLs
     if (dllsEl) {
       const dlls = Array.isArray(f.dlls) ? f.dlls : [];
       if (dlls.length > 0) {
         dllsEl.innerHTML = dlls
           .map((d) => {
-            const fname = typeof d === "string" ? d : d.filename || "f4se.dll";
+            const fname = typeof d === "string" ? d : d.filename || `${seName.toLowerCase()}.dll`;
             const rt = typeof d === "object" && d.runtime_version ? ` (${d.runtime_version})` : "";
             const cls = mismatch ? "pill-warn" : "pill-blue";
             return `<span class="pill ${cls} mono" title="${escapeHtml(fname + rt)}">${escapeHtml(fname)}</span>`;
@@ -1501,11 +2321,13 @@
     // Scripts / Plugins readiness pills
     if (pillsEl) {
       const pills = [];
-      pills.push(
-        f.scripts_installed
-          ? `<span class="pill pill-ok">Scripts ✓</span>`
-          : `<span class="pill ${installed ? "pill-warn" : "pill-muted"}">Scripts ${installed ? "Missing" : "--"}</span>`
-      );
+      if (f.scripts_required !== false) {
+        pills.push(
+          f.scripts_installed
+            ? `<span class="pill pill-ok">Scripts ✓</span>`
+            : `<span class="pill ${installed ? "pill-warn" : "pill-muted"}">Scripts ${installed ? "Missing" : "--"}</span>`
+        );
+      }
       pills.push(
         f.plugins_dir_exists
           ? `<span class="pill pill-ok">Plugins/ ✓</span>`
@@ -1587,38 +2409,47 @@
   }
 
   async function installF4seOfficial(allowMismatch = false) {
+    const g = activeGame();
+    const gName = g.display_name || "game";
+    const seName = g.se_name || "Script Extender";
+    const domain = g.nexus_domain || "fallout4";
+    const seModId = (state.f4se && state.f4se.nexus_mod_id) || g.se_nexus_mod_id || "";
+    const supportsShim = Boolean(g.se_supports_launcher_shim && g.launcher_exe_name);
     const btn = $("btn-f4se-install-official");
-    const sel = $("f4se-release-select");
     const shimCb = $("f4se-install-enable-shim");
-    const enableShim = Boolean(shimCb && shimCb.checked);
+    const enableShim = supportsShim && Boolean(shimCb && shimCb.checked);
     const selectedRel = getSelectedF4seRelease();
     showF4seActionNotice("");
 
     if (!state.f4seReleasesMeta.loaded || !selectedRel) {
-      toast("Fetch F4SE Releases First", "Click 'Fetch Releases' to load available F4SE versions before installing.", "warn");
+      toast(`Fetch ${seName} Releases First`, `Click 'Fetch Releases' to load available ${seName} versions before installing.`, "warn");
       updateF4seInstallButtonState();
       return;
     }
     if (selectedRel.download_type === "nexus" && !(state.config && state.config.has_nexus_api_key)) {
-      toast("Nexus Sign-In Required", "Sign in to your Nexus Mods account first to download this F4SE build.", "warn");
+      toast("Nexus Sign-In Required", `Sign in to your Nexus Mods account first to download this ${seName} build.`, "warn");
       updateF4seInstallButtonState();
       return;
     }
 
     if (selectedRel && selectedRel.download_type === "external") {
-      const mUrl = safeUrl(selectedRel.manual_url || "https://www.nexusmods.com/fallout4/mods/42147?tab=files");
+      const fallbackUrl = seModId
+        ? `https://www.nexusmods.com/${encodeURIComponent(domain)}/mods/${encodeURIComponent(String(seModId))}?tab=files`
+        : g.se_silverlock_url || "";
+      const mUrl = safeUrl(selectedRel.manual_url || fallbackUrl);
+      const nexusTag = seModId ? ` (#${seModId})` : "";
       showF4seActionNotice(`
-        <strong>Modern F4SE builds are hosted on Nexus Mods (#42147)</strong>
-        <div class="small">Download the F4SE <code class="mono">.7z</code> matching your Fallout 4 runtime, or sign in to Nexus Mods so VaultLink can fetch the exact file list automatically.</div>
+        <strong>${escapeHtml(seName)} builds are hosted externally${escapeHtml(nexusTag)}</strong>
+        <div class="small">Download the ${escapeHtml(seName)} <code class="mono">.7z</code> matching your ${escapeHtml(gName)} runtime, or sign in to Nexus Mods so VaultLink can fetch the exact file list automatically.</div>
         <div class="btn-group">
-          ${mUrl ? `<a class="btn btn-amber btn-sm" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer">Open F4SE on Nexus Mods (#42147) ↗</a>` : ""}
+          ${mUrl ? `<a class="btn btn-amber btn-sm" href="${escapeHtml(mUrl)}" target="_blank" rel="noopener noreferrer">Open ${escapeHtml(seName)} Download Page${escapeHtml(nexusTag)} ↗</a>` : ""}
           <button type="button" class="btn btn-secondary btn-sm" data-action="f4se-goto-nexus">Connect Nexus Account</button>
         </div>
       `);
       return;
     }
 
-    setButtonLoading(btn, true, "Installing F4SE...");
+    setButtonLoading(btn, true, `Installing ${seName}...`);
     try {
       const body = {
         allow_mismatch: Boolean(allowMismatch),
@@ -1640,16 +2471,16 @@
       const count = data.installed_file_count ?? 0;
       const warnings = Array.isArray(data.warnings) ? data.warnings : [];
       if (warnings.length > 0) {
-        toast("F4SE Installed with Warnings", `F4SE ${ver}(${count} files). ${warnings[0]}`, "warn", 6500);
+        toast(`${seName} Installed with Warnings`, `${seName} ${ver}(${count} files). ${warnings[0]}`, "warn", 6500);
       } else {
-        toast("F4SE Installed", `Installed F4SE ${ver}(${count} files) into your Fallout 4 root directory.`, "ok");
+        toast(`${seName} Installed`, `Installed ${seName} ${ver}(${count} files) into your ${gName} root directory.`, "ok");
       }
     } catch (err) {
       if (!allowMismatch && isF4seMismatchError(err)) {
         setButtonLoading(btn, false);
         const res = await confirmDialog({
-          title: "F4SE Runtime Version Mismatch",
-          message: `${err.message} Do you want to force-install this F4SE build anyway?`,
+          title: `${seName} Runtime Version Mismatch`,
+          message: `${err.message} Do you want to force-install this ${seName} build anyway?`,
           confirmText: "Install Anyway",
           danger: false,
         });
@@ -1660,34 +2491,40 @@
       }
       const manualUrl = safeUrl((err.data && err.data.manual_url) || (selectedRel && selectedRel.manual_url) || "");
       if (manualUrl) {
+        const nexusTag = seModId ? ` (#${seModId})` : "";
         const heading =
           err.data && err.data.is_premium_required
             ? "Free Nexus Account — One-Click NXM or Manual Download"
-            : "Download F4SE from Official Nexus Page (#42147)";
+            : `Download ${seName} from Official Page${nexusTag}`;
         showF4seActionNotice(`
           <strong>${escapeHtml(heading)}</strong>
           <div class="small">${escapeHtml(err.message)}</div>
           <div class="btn-group">
-            <a class="btn btn-amber btn-sm" href="${escapeHtml(manualUrl)}" target="_blank" rel="noopener noreferrer">Download F4SE on Nexus (NXM) ↗</a>
+            <a class="btn btn-amber btn-sm" href="${escapeHtml(manualUrl)}" target="_blank" rel="noopener noreferrer">Download ${escapeHtml(seName)} on Nexus (NXM) ↗</a>
             <button type="button" class="btn btn-secondary btn-sm" data-action="f4se-trigger-local-upload">Install Downloaded .7z / .zip</button>
           </div>
         `);
       }
-      toast("F4SE Auto-Install", err.message, err.data && err.data.is_premium_required ? "warn" : "error", 6500);
+      toast(`${seName} Auto-Install`, err.message, err.data && err.data.is_premium_required ? "warn" : "error", 6500);
     } finally {
       setButtonLoading(btn, false);
     }
   }
 
   async function installF4seFromArchive(archivePath, { allowMismatch = false, enableSteamShim = false, btn = null } = {}) {
-    if (btn) setButtonLoading(btn, true, "Installing F4SE...");
+    const g = activeGame();
+    const gName = g.display_name || "game";
+    const seName = g.se_name || "Script Extender";
+    const supportsShim = Boolean(g.se_supports_launcher_shim && g.launcher_exe_name);
+    const effectiveShim = supportsShim && Boolean(enableSteamShim);
+    if (btn) setButtonLoading(btn, true, `Installing ${seName}...`);
     try {
       const data = await apiFetch("/api/f4se/install-archive", {
         method: "POST",
         body: {
           archive_path: archivePath,
           allow_mismatch: Boolean(allowMismatch),
-          enable_steam_shim: Boolean(enableSteamShim),
+          enable_steam_shim: effectiveShim,
         },
       });
       applyF4sePayload(data);
@@ -1695,25 +2532,25 @@
       const count = data.installed_file_count ?? 0;
       const warnings = Array.isArray(data.warnings) ? data.warnings : [];
       if (warnings.length > 0) {
-        toast("F4SE Installed with Warnings", `F4SE ${ver}(${count} files). ${warnings[0]}`, "warn", 6500);
+        toast(`${seName} Installed with Warnings`, `${seName} ${ver}(${count} files). ${warnings[0]}`, "warn", 6500);
       } else {
-        toast("F4SE Installed", `Installed F4SE ${ver}(${count} files) into your Fallout 4 root directory.`, "ok");
+        toast(`${seName} Installed`, `Installed ${seName} ${ver}(${count} files) into your ${gName} root directory.`, "ok");
       }
     } catch (err) {
       if (!allowMismatch && isF4seMismatchError(err)) {
         if (btn) setButtonLoading(btn, false);
         const res = await confirmDialog({
-          title: "F4SE Runtime Version Mismatch",
-          message: `${err.message} Do you want to force-install this F4SE archive anyway?`,
+          title: `${seName} Runtime Version Mismatch`,
+          message: `${err.message} Do you want to force-install this ${seName} archive anyway?`,
           confirmText: "Install Anyway",
           danger: false,
         });
         if (res.confirmed) {
-          await installF4seFromArchive(archivePath, { allowMismatch: true, enableSteamShim, btn });
+          await installF4seFromArchive(archivePath, { allowMismatch: true, enableSteamShim: effectiveShim, btn });
         }
         return;
       }
-      toast("F4SE Install Failed", err.message, "error", 6500);
+      toast(`${seName} Install Failed`, err.message, "error", 6500);
     } finally {
       if (btn) setButtonLoading(btn, false);
     }
@@ -1721,9 +2558,12 @@
 
   async function uploadF4seArchive(file) {
     if (!file) return;
+    const g = activeGame();
+    const seName = g.se_name || "Script Extender";
+    const supportsShim = Boolean(g.se_supports_launcher_shim && g.launcher_exe_name);
     const btn = $("btn-f4se-upload-local");
     const shimCb = $("f4se-install-enable-shim");
-    const enableShim = Boolean(shimCb && shimCb.checked);
+    const enableShim = supportsShim && Boolean(shimCb && shimCb.checked);
     setButtonLoading(btn, true, `Installing ${file.name}...`);
 
     try {
@@ -1754,9 +2594,9 @@
       const count = data.installed_file_count ?? 0;
       const warnings = Array.isArray(data.warnings) ? data.warnings : [];
       if (warnings.length > 0) {
-        toast("F4SE Installed with Warnings", `F4SE ${ver}(${count} files). ${warnings[0]}`, "warn", 6500);
+        toast(`${seName} Installed with Warnings`, `${seName} ${ver}(${count} files). ${warnings[0]}`, "warn", 6500);
       } else {
-        toast("F4SE Installed", `Installed F4SE ${ver}(${count} files) from ${file.name}.`, "ok");
+        toast(`${seName} Installed`, `Installed ${seName} ${ver}(${count} files) from ${file.name}.`, "ok");
       }
       if (enableShim && data.status && !data.status.steam_shim_active) {
         await toggleF4seSteamShim(true);
@@ -1765,8 +2605,8 @@
       if (isF4seMismatchError(err) && err.data && err.data.archive_path) {
         setButtonLoading(btn, false);
         const res = await confirmDialog({
-          title: "F4SE Runtime Version Mismatch",
-          message: `${err.message} Do you want to force-install this F4SE archive anyway?`,
+          title: `${seName} Runtime Version Mismatch`,
+          message: `${err.message} Do you want to force-install this ${seName} archive anyway?`,
           confirmText: "Install Anyway",
           danger: false,
         });
@@ -1779,7 +2619,7 @@
         }
         return;
       }
-      toast("F4SE Upload Failed", err.message, "error", 6500);
+      toast(`${seName} Upload Failed`, err.message, "error", 6500);
     } finally {
       setButtonLoading(btn, false);
       const inp = $("f4se-file-input");
@@ -1788,6 +2628,9 @@
   }
 
   async function toggleF4seSteamShim(enabled) {
+    const g = activeGame();
+    const launcherName = g.launcher_exe_name || "Launcher.exe";
+    const loaderName = g.se_loader_exe || "loader.exe";
     const toggle = $("f4se-steam-shim-toggle");
     if (toggle) toggle.disabled = true;
     try {
@@ -1800,8 +2643,8 @@
         data.enabled ? "Steam Play Shim Enabled" : "Steam Play Shim Disabled",
         data.message ||
           (data.enabled
-            ? "Fallout4Launcher.exe swapped with f4se_loader.exe (original backed up as .vaultlink.bak)."
-            : "Original Fallout4Launcher.exe restored from backup."),
+            ? `${launcherName} swapped with ${loaderName} (original backed up as .vaultlink.bak).`
+            : `Original ${launcherName} restored from backup.`),
         "ok"
       );
     } catch (err) {
@@ -1906,14 +2749,14 @@
               if (typeof forced.needs_deploy === "boolean") state.needsDeploy = forced.needs_deploy;
               applyF4sePayload(forced);
               applyStatusUI();
-              toast("Launching Fallout 4 (F4SE)", forced.message || "Launch triggered.", "ok", 5000);
+              toast(`Launching ${g.display_name} (${seName})`, forced.message || "Launch triggered.", "ok", 5000);
             } catch (e2) {
-              toast("Launch F4SE Failed", e2.message, "error", 6500);
+              toast(`Launch ${seName} Failed`, e2.message, "error", 6500);
             }
           },
         });
       } else {
-        toast("Launch F4SE Failed", err.message, "error", 6500);
+        toast(`Launch ${seName} Failed`, err.message, "error", 6500);
       }
     } finally {
       setButtonLoading(btn, false);
@@ -1923,8 +2766,9 @@
   }
 
   async function copyF4seLaunchOption() {
+    const g = activeGame();
     const inp = $("f4se-launch-option-input");
-    const val = (inp && inp.value) || DEFAULT_STEAM_LAUNCH_OPTION;
+    const val = (inp && inp.value) || g.steam_launch_option || DEFAULT_STEAM_LAUNCH_OPTION;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(val);
@@ -1933,7 +2777,7 @@
         inp.select();
         document.execCommand("copy");
       }
-      toast("Launch Option Copied", "Paste into Steam → Fallout 4 → Properties → Launch Options.", "ok", 3500);
+      toast("Launch Option Copied", `Paste into Steam → ${g.display_name} → Properties → Launch Options.`, "ok", 3500);
     } catch (err) {
       toast("Copy Failed", err.message || "Select and copy the launch option manually.", "warn");
     }
@@ -1968,23 +2812,28 @@
   }
 
   async function handleF4seDetectedPrompt(data) {
+    const g = activeGame();
+    const gName = g.display_name || "game";
+    const seName = g.se_name || "Script Extender";
+    const seFull = g.se_full_name || seName;
+    const supportsShim = Boolean(g.se_supports_launcher_shim && g.launcher_exe_name);
     const archPath = data.archive_path || data.uploaded_archive || "";
     const msg =
       data.message ||
-      "This archive contains F4SE (Fallout 4 Script Extender). Unlike regular mods, F4SE must be installed directly into the Fallout 4 root directory (not Data/). Install F4SE now?";
+      `This archive contains ${seName} (${seFull}). Unlike regular mods, ${seName} must be installed directly into the ${gName} root directory (not Data/). Install ${seName} now?`;
     const res = await confirmDialog({
-      title: "F4SE Archive Detected",
+      title: `${seName} Archive Detected`,
       message: msg,
-      confirmText: "Install F4SE",
-      checkboxLabel: "Also enable Steam Play shim (swap Fallout4Launcher.exe)",
+      confirmText: `Install ${seName}`,
+      checkboxLabel: supportsShim ? `Also enable Steam Play shim (swap ${g.launcher_exe_name})` : "",
       danger: false,
     });
     if (!res.confirmed) return;
     if (!archPath) {
-      toast("F4SE Install Failed", "Archive path was missing from server response.", "error");
+      toast(`${seName} Install Failed`, "Archive path was missing from server response.", "error");
       return;
     }
-    await installF4seFromArchive(archPath, { enableSteamShim: Boolean(res.checked) });
+    await installF4seFromArchive(archPath, { enableSteamShim: supportsShim && Boolean(res.checked) });
   }
 
   // ================= TAB 2: MODS =================
@@ -2057,7 +2906,7 @@
         const cs = getModConflictStats(m.id);
         const hasConflicts = cs.wins > 0 || cs.losses > 0;
         const nexusUrl = m.nexus_mod_id
-          ? safeUrl(`https://www.nexusmods.com/${encodeURIComponent(m.nexus_domain || "fallout4")}/mods/${encodeURIComponent(String(m.nexus_mod_id))}`)
+          ? safeUrl(`https://www.nexusmods.com/${encodeURIComponent(m.nexus_domain || activeGame().nexus_domain || "fallout4")}/mods/${encodeURIComponent(String(m.nexus_mod_id))}`)
           : "";
 
         const conflictHtml = !hasConflicts
@@ -2141,7 +2990,7 @@
       await loadStatus();
       toast(
         enabled ? "Mod Enabled" : "Mod Disabled",
-        state.needsDeploy ? "Click Deploy Mods to sync Fallout 4 Data/." : "Changes synced to Fallout 4 Data/.",
+        state.needsDeploy ? `Click Deploy Mods to sync ${activeGame().display_name} Data/.` : `Changes synced to ${activeGame().display_name} Data/.`,
         "info",
         2800
       );
@@ -2180,7 +3029,7 @@
     const name = mod ? mod.name : `Mod #${modId}`;
     const res = await confirmDialog({
       title: `Uninstall "${name}"?`,
-      message: "This removes the mod's staged files and cleans up any deployed links in Fallout 4 Data/ (restoring vanilla backups or lower-priority mods).",
+      message: `This removes the mod's staged files and cleans up any deployed links in ${activeGame().display_name} Data/ (restoring vanilla backups or lower-priority mods).`,
       confirmText: "Uninstall Mod",
       checkboxLabel: mod && mod.archive_path ? "Also delete the downloaded source archive file" : "",
       danger: true,
@@ -2236,14 +3085,17 @@
             `);
           }
           if (iss.missing_f4se) {
+            const g = activeGame();
+            const seName = g.se_name || "Script Extender";
+            const seFull = g.se_full_name || seName;
             rows.push(`
               <div class="advisor-req-row missing">
                 <div class="flex-1">
-                  <strong>Fallout 4 Script Extender (F4SE)</strong>
+                  <strong>${escapeHtml(seFull)} (${escapeHtml(seName)})</strong>
                   <span class="pill pill-err" style="margin-left:6px;">Required</span>
-                  <div class="muted small">Required by this mod's F4SE plugin DLL or Nexus metadata.</div>
+                  <div class="muted small">Required by this mod's ${escapeHtml(seName)} plugin DLL or Nexus metadata.</div>
                 </div>
-                <button class="btn btn-amber btn-xs btn-dep-gate-f4se" type="button">Open F4SE Setup →</button>
+                <button class="btn btn-amber btn-xs btn-dep-gate-f4se" type="button">Open ${escapeHtml(seName)} Setup →</button>
               </div>
             `);
           }
@@ -2343,7 +3195,7 @@
       if (warnings.length > 0) {
         toast("Deployed with Warnings", `${count} files deployed. ${warnings[0]}`, "warn", 6000);
       } else {
-        toast("Deployment Complete", `${count} mod files synced to Fallout 4 Data/.`, "ok");
+        toast("Deployment Complete", `${count} mod files synced to ${activeGame().display_name} Data/.`, "ok");
       }
       await Promise.all([loadStatus(), loadMods(), loadPlugins()]);
     } catch (err) {
@@ -2366,7 +3218,7 @@
   async function purgeMods() {
     const res = await confirmDialog({
       title: "Purge Deployed Files?",
-      message: "Removes all VaultLink-deployed mod symlinks/files from Fallout 4 Data/ and restores vanilla backups. Your staged mods stay installed and can be re-deployed anytime.",
+      message: `Removes all VaultLink-deployed mod symlinks/files from ${activeGame().display_name} Data/ and restores vanilla backups. Your staged mods stay installed and can be re-deployed anytime.`,
       confirmText: "Purge Data/",
       danger: true,
     });
@@ -2478,7 +3330,7 @@
   async function handleNexusLookup(rawInput) {
     const inputVal = (rawInput !== undefined ? rawInput : $("nexus-lookup-input").value).trim();
     if (!inputVal) {
-      toast("Enter a Mod URL or ID", "Paste a Fallout 4 Nexus URL, mod ID, or nxm:// link.", "warn");
+      toast("Enter a Mod URL or ID", `Paste a ${activeGame().display_name} Nexus URL, mod ID, or nxm:// link.`, "warn");
       return;
     }
     $("nexus-lookup-input").value = inputVal;
@@ -2530,7 +3382,7 @@
 
     const mod = data.mod || {};
     const parsed = data.parsed || {};
-    const domain = mod.domain_name || parsed.domain || "fallout4";
+    const domain = mod.domain_name || parsed.domain || activeGame().nexus_domain || "fallout4";
     const modId = mod.mod_id || parsed.mod_id;
     const filesRaw = Array.isArray(data.files)
       ? data.files
@@ -2740,7 +3592,7 @@
                     let depBtn = "";
                     if (!nr.satisfied) {
                       if (nr.is_f4se) {
-                        depBtn = `<button class="btn btn-amber btn-xs" data-jump-tab="setup" type="button">Open F4SE Setup →</button>`;
+                        depBtn = `<button class="btn btn-amber btn-xs" data-jump-tab="setup" type="button">Open ${escapeHtml(activeGame().se_name || "Script Extender")} Setup →</button>`;
                       } else if (nr.mod_id && !nr.external) {
                         depBtn = `<button class="btn btn-amber btn-xs btn-lookup-dep" data-dep-mod-id="${escapeHtml(String(nr.mod_id))}" type="button">Lookup #${escapeHtml(String(nr.mod_id))} →</button>`;
                       } else if (nr.url && safeUrl(nr.url)) {
@@ -2919,7 +3771,7 @@
       }
       renderNexusTrending();
       if (showFeedback) {
-        toast("Trending Updated", `Loaded ${state.nexusTrending.length} trending Fallout 4 mods.`, "ok", 2500);
+        toast("Trending Updated", `Loaded ${state.nexusTrending.length} trending ${activeGame().display_name} mods.`, "ok", 2500);
       }
     } catch (err) {
       if (showFeedback) {
@@ -3204,27 +4056,53 @@
 
   // ================= TAB 5: PLUGINS (LOAD ORDER) =================
 
+  function applyPluginsPayload(pPayload, { resetLootNotes = false, fallbackLocked } = {}) {
+    const g = activeGame();
+    const prev = state.pluginsMeta || {};
+    if (Array.isArray(pPayload)) {
+      state.plugins = pPayload;
+      if (resetLootNotes) {
+        state.pluginsMeta = { ...prev, lootNotes: [] };
+      }
+      return;
+    }
+    if (!pPayload || typeof pPayload !== "object") return;
+    state.plugins = Array.isArray(pPayload.plugins) ? pPayload.plugins : [];
+    const defaultLocked =
+      fallbackLocked !== undefined
+        ? Boolean(fallbackLocked)
+        : Boolean(state.config && state.config.lock_plugins_txt);
+    state.pluginsMeta = {
+      ...prev,
+      full_plugin_count: Number(pPayload.full_plugin_count ?? 0),
+      medium_plugin_count: Number(pPayload.medium_plugin_count ?? prev.medium_plugin_count ?? 0),
+      light_plugin_count: Number(pPayload.light_plugin_count ?? 0),
+      limit: Number(pPayload.limit ?? prev.limit ?? g.max_full_plugins ?? 254),
+      supports_esl:
+        pPayload.supports_esl !== undefined
+          ? Boolean(pPayload.supports_esl)
+          : prev.supports_esl !== undefined
+            ? Boolean(prev.supports_esl)
+            : Boolean(g.supports_esl),
+      supports_medium_masters:
+        pPayload.supports_medium_masters !== undefined
+          ? Boolean(pPayload.supports_medium_masters)
+          : prev.supports_medium_masters !== undefined
+            ? Boolean(prev.supports_medium_masters)
+            : Boolean(g.supports_medium_masters),
+      load_order_mode: pPayload.load_order_mode || prev.load_order_mode || g.load_order_mode || "text_asterisk",
+      warnings: Array.isArray(pPayload.warnings) ? pPayload.warnings : [],
+      plugins_txt_path: pPayload.plugins_txt_path ?? prev.plugins_txt_path ?? "",
+      locked: pPayload.locked !== undefined ? Boolean(pPayload.locked) : defaultLocked,
+      masterlist: pPayload.masterlist || prev.masterlist || null,
+      lootNotes: resetLootNotes ? [] : Array.isArray(prev.lootNotes) ? prev.lootNotes : [],
+    };
+  }
+
   async function loadPlugins() {
     try {
       const data = await apiFetch("/api/plugins");
-      state.plugins = Array.isArray(data.plugins) ? data.plugins : [];
-      state.pluginsMeta = {
-        full_plugin_count: Number(data.full_plugin_count || 0),
-        medium_plugin_count: Number(data.medium_plugin_count || 0),
-        light_plugin_count: Number(data.light_plugin_count || 0),
-        limit: Number(data.limit || activeGame().max_full_plugins || 254),
-        supports_esl: data.supports_esl !== undefined ? Boolean(data.supports_esl) : Boolean(activeGame().supports_esl),
-        supports_medium_masters:
-          data.supports_medium_masters !== undefined
-            ? Boolean(data.supports_medium_masters)
-            : Boolean(activeGame().supports_medium_masters),
-        load_order_mode: data.load_order_mode || activeGame().load_order_mode || "text_asterisk",
-        warnings: Array.isArray(data.warnings) ? data.warnings : [],
-        plugins_txt_path: data.plugins_txt_path || "",
-        locked: Boolean(data.locked || (state.config && state.config.lock_plugins_txt)),
-        masterlist: data.masterlist || state.pluginsMeta.masterlist || null,
-        lootNotes: [],
-      };
+      applyPluginsPayload(data, { resetLootNotes: true });
       state.pluginsDirty = false;
       renderPlugins();
     } catch (err) {
@@ -3245,10 +4123,10 @@
         p.enabled = true;
       }
       if (p.enabled) {
-        if (supportsMed && p.is_medium && !p.is_official) {
+        if (supportsMed && p.is_medium) {
           p.load_slot = `FD ${mediumCount.toString(16).toUpperCase().padStart(2, "0")}`;
           mediumCount += 1;
-        } else if (supportsEsl && p.is_light && !p.is_official) {
+        } else if (supportsEsl && p.is_light) {
           p.load_slot = `FE ${lightCount.toString(16).toUpperCase().padStart(3, "0")}`;
           lightCount += 1;
         } else {
@@ -3344,7 +4222,11 @@
         const isLockedOrder = Boolean(p.is_official);
         const missing = Array.isArray(p.missing_masters) ? p.missing_masters : [];
         const masters = Array.isArray(p.masters) ? p.masters : [];
-        const slotCls = !p.enabled ? "off" : p.is_light && !p.is_official ? "light" : "";
+        const slotCls = !p.enabled
+          ? "off"
+          : (meta.supports_esl && p.is_light) || (meta.supports_medium_masters && p.is_medium)
+            ? "light"
+            : "";
         const flags = [];
         if (p.is_official) flags.push(`<span class="pill pill-muted">OFFICIAL</span>`);
         if (p.is_cc) flags.push(`<span class="pill pill-blue">CC</span>`);
@@ -3460,7 +4342,9 @@
       recomputeLocalPluginSlots();
       renderPlugins();
 
-      const modeLabel = data.used_loot_masterlist ? "LOOT masterlist + MAST" : "TES4 MAST + built-in FO4 rules";
+      const modeLabel = data.used_loot_masterlist
+        ? "LOOT masterlist + MAST"
+        : `TES4 MAST + built-in ${activeGame().short_name || "game"} rules`;
       if (moved > 0) {
         toast(
           "Load Order Sorted",
@@ -3502,24 +4386,15 @@
         state.config.lock_plugins_txt = lockVal;
       }
       const pPayload = data.plugins;
-      if (Array.isArray(pPayload)) {
-        state.plugins = pPayload;
-      } else if (pPayload && typeof pPayload === "object") {
-        state.plugins = Array.isArray(pPayload.plugins) ? pPayload.plugins : [];
-        state.pluginsMeta = {
-          full_plugin_count: Number(pPayload.full_plugin_count || 0),
-          light_plugin_count: Number(pPayload.light_plugin_count || 0),
-          limit: Number(pPayload.limit || 254),
-          warnings: Array.isArray(pPayload.warnings) ? pPayload.warnings : [],
-          plugins_txt_path: pPayload.plugins_txt_path || "",
-          locked: Boolean(pPayload.locked),
-        };
+      if (pPayload) {
+        applyPluginsPayload(pPayload, { resetLootNotes: false, fallbackLocked: lockVal });
       }
       renderPlugins();
+      const ptxtName = activeGame().plugins_txt_name || "plugins.txt";
       if (data.write && data.write.written === false) {
-        toast("Load Order Not Written", data.write.error || "Could not write plugins.txt.", "warn", 5500);
+        toast("Load Order Not Written", data.write.error || `Could not write ${ptxtName}.`, "warn", 5500);
       } else {
-        toast("Load Order Saved", `Updated plugins.txt${lockVal ? " (read-only lock enabled)" : ""}.`, "ok");
+        toast("Load Order Saved", `Updated ${ptxtName}${lockVal ? " (read-only lock enabled)" : ""}.`, "ok");
       }
     } catch (err) {
       toast("Failed to Save Plugins", err.message, "error");
@@ -3839,14 +4714,17 @@
         `);
       }
       if (dep.missing_f4se) {
+        const g = activeGame();
+        const seName = g.se_name || "Script Extender";
+        const seFull = g.se_full_name || seName;
         items.push(`
           <div class="advisor-req-row missing">
             <div class="flex-1">
-              <strong>Fallout 4 Script Extender (F4SE)</strong>
+              <strong>${escapeHtml(seFull)} (${escapeHtml(seName)})</strong>
               <span class="pill pill-err" style="margin-left:6px;">Required</span>
-              <div class="muted small">This mod includes F4SE plugin DLL(s) or requires F4SE.</div>
+              <div class="muted small">This mod includes ${escapeHtml(seName)} plugin DLL(s) or requires ${escapeHtml(seName)}.</div>
             </div>
-            <button class="btn btn-amber btn-xs btn-install-dep-f4se" type="button">Open F4SE Setup →</button>
+            <button class="btn btn-amber btn-xs btn-install-dep-f4se" type="button">Open ${escapeHtml(seName)} Setup →</button>
           </div>
         `);
       }
@@ -3891,7 +4769,7 @@
             hasHardMissingDeps
               ? `<label class="confirm-check" style="margin-top:2px;">
                   <input id="install-ignore-deps" type="checkbox" ${im.ignoreMissingDeps ? "checked" : ""} />
-                  <span>Install anyway despite missing master/F4SE/DLC (you can install dependencies before deploying)</span>
+                  <span>Install anyway despite missing master/${escapeHtml(activeGame().se_name || "SE")}/DLC (you can install dependencies before deploying)</span>
                 </label>`
               : `<div class="muted small">You can install this mod now and install any missing Nexus requirements before deploying.</div>`
           }
@@ -4499,6 +5377,7 @@
     es.addEventListener("download_update", (ev) => {
       try {
         const rec = JSON.parse(ev.data);
+        if (rec && rec.game_id && rec.game_id !== state.activeGameId) return;
         upsertDownloadInState(rec);
       } catch (_e) {
         // ignore malformed event
@@ -4508,6 +5387,7 @@
     es.addEventListener("download_deleted", (ev) => {
       try {
         const payload = JSON.parse(ev.data);
+        if (payload && payload.game_id && payload.game_id !== state.activeGameId) return;
         if (payload && payload.id) {
           state.downloads = state.downloads.filter((d) => d.id !== payload.id);
           renderDownloadsQueue();
@@ -4566,14 +5446,41 @@
       toast("NXM Download Error", detail, "error", 6500);
     });
 
+    es.addEventListener("profile_changed", (ev) => {
+      try {
+        const payload = JSON.parse(ev.data);
+        if (!payload || (payload.game_id && payload.game_id !== state.activeGameId)) return;
+        const prevActiveId = state.activeProfileId;
+        applyProfilesPayload(payload);
+        if (typeof payload.needs_deploy === "boolean") {
+          state.needsDeploy = payload.needs_deploy;
+        }
+        renderProfileSwitcher();
+        if (state.profilesModal.open) renderProfilesModal();
+        applyStatusUI();
+        if (
+          payload.active_profile_id !== undefined &&
+          String(payload.active_profile_id) !== String(prevActiveId)
+        ) {
+          Promise.allSettled([loadStatus(), loadMods(), loadPlugins()]);
+        }
+      } catch (_e) {
+        loadProfiles();
+      }
+    });
+
     es.addEventListener("game_changed", (ev) => {
       try {
         const payload = JSON.parse(ev.data);
         if (payload && payload.game_id && payload.game_id !== state.activeGameId) {
           state.activeGameId = payload.game_id;
           if (payload.game) state.activeGame = payload.game;
+          state.profiles = [];
+          state.activeProfile = null;
+          state.activeProfileId = null;
           applyGameBranding();
           renderGameSwitcher();
+          renderProfileSwitcher();
           Promise.allSettled([
             loadStatus(),
             loadMods(),
@@ -4609,25 +5516,140 @@
   // ================= EVENT BINDING =================
 
   function bindEvents() {
-    // Game switcher dropdown
+    // Game switcher & Profile switcher dropdowns (mutually exclusive)
     const gsBtn = $("game-switcher-btn");
     const gsMenu = $("game-switcher-menu");
     if (gsBtn && gsMenu) {
       gsBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         const isOpen = !gsMenu.classList.contains("hidden");
+        closeProfileSwitcherMenu();
         gsMenu.classList.toggle("hidden", isOpen);
         gsBtn.setAttribute("aria-expanded", isOpen ? "false" : "true");
       });
       gsMenu.addEventListener("click", (e) => {
+        const scanBtn = e.target.closest("#btn-game-switcher-scan-all");
+        if (scanBtn) {
+          openGamesScanModal();
+          return;
+        }
         const opt = e.target.closest("[data-switch-game]");
         if (opt) {
           switchGame(opt.dataset.switchGame);
         }
       });
-      document.addEventListener("click", (e) => {
-        if (!e.target.closest("#game-switcher")) {
-          closeGameSwitcherMenu();
+    }
+
+    const psBtn = $("profile-switcher-btn");
+    const psMenu = $("profile-switcher-menu");
+    if (psBtn && psMenu) {
+      psBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const isOpen = !psMenu.classList.contains("hidden");
+        closeGameSwitcherMenu();
+        if (!isOpen) renderProfileSwitcher();
+        psMenu.classList.toggle("hidden", isOpen);
+        psBtn.setAttribute("aria-expanded", isOpen ? "false" : "true");
+      });
+      psMenu.addEventListener("click", (e) => {
+        const manageBtn = e.target.closest("#btn-open-profile-manager");
+        if (manageBtn) {
+          openProfilesModal();
+          return;
+        }
+        const opt = e.target.closest("[data-switch-profile]");
+        if (opt) {
+          selectProfile(opt.dataset.switchProfile);
+        }
+      });
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#game-switcher")) {
+        closeGameSwitcherMenu();
+      }
+      if (!e.target.closest("#profile-switcher")) {
+        closeProfileSwitcherMenu();
+      }
+    });
+
+    // Profile Manager Modal
+    const profCreateForm = $("profile-create-form");
+    if (profCreateForm) {
+      profCreateForm.addEventListener("submit", handleCreateProfile);
+    }
+    const profAutoDeployCb = $("profiles-auto-deploy-toggle");
+    if (profAutoDeployCb) {
+      profAutoDeployCb.addEventListener("change", () => {
+        renderProfilesModal();
+      });
+    }
+    const profListEl = $("profiles-manager-list");
+    if (profListEl) {
+      profListEl.addEventListener("click", (e) => {
+        const switchBtn = e.target.closest(".btn-profile-switch");
+        if (switchBtn && switchBtn.dataset.profileId) {
+          const autoDep = Boolean($("profiles-auto-deploy-toggle") && $("profiles-auto-deploy-toggle").checked);
+          selectProfile(switchBtn.dataset.profileId, { autoDeploy: autoDep, triggerBtn: switchBtn });
+          return;
+        }
+        const cloneBtn = e.target.closest(".btn-profile-clone");
+        if (cloneBtn && cloneBtn.dataset.profileId) {
+          prefillCloneProfile(cloneBtn.dataset.profileId);
+          return;
+        }
+        const renameBtn = e.target.closest(".btn-profile-rename");
+        if (renameBtn && renameBtn.dataset.profileId) {
+          state.profilesModal.editingId = renameBtn.dataset.profileId;
+          renderProfilesModal();
+          const nameInp = profListEl.querySelector("[data-inline-name]");
+          if (nameInp) {
+            nameInp.focus();
+            nameInp.select();
+          }
+          return;
+        }
+        const cancelEditBtn = e.target.closest(".btn-profile-cancel-edit");
+        if (cancelEditBtn) {
+          state.profilesModal.editingId = null;
+          renderProfilesModal();
+          return;
+        }
+        const delBtn = e.target.closest(".btn-profile-delete");
+        if (delBtn && delBtn.dataset.profileId) {
+          deleteProfileById(delBtn.dataset.profileId, delBtn);
+        }
+      });
+      profListEl.addEventListener("submit", (e) => {
+        const form = e.target.closest("[data-profile-edit-form]");
+        if (!form) return;
+        e.preventDefault();
+        saveProfileInlineEdit(form.dataset.profileEditForm, form);
+      });
+    }
+
+    // Scan All Bethesda Games Modal
+    if ($("btn-scan-all-games")) {
+      $("btn-scan-all-games").addEventListener("click", openGamesScanModal);
+    }
+    if ($("btn-games-scan-refresh")) {
+      $("btn-games-scan-refresh").addEventListener("click", scanAllBethesdaGames);
+    }
+    if ($("btn-games-auto-configure")) {
+      $("btn-games-auto-configure").addEventListener("click", (e) => autoConfigureGames(null, e.currentTarget));
+    }
+    const gamesScanList = $("games-scan-list");
+    if (gamesScanList) {
+      gamesScanList.addEventListener("click", (e) => {
+        const cfgBtn = e.target.closest(".btn-scan-configure-one");
+        if (cfgBtn && cfgBtn.dataset.gameId) {
+          autoConfigureGames([cfgBtn.dataset.gameId], cfgBtn);
+          return;
+        }
+        const swBtn = e.target.closest(".btn-scan-switch-game");
+        if (swBtn && swBtn.dataset.gameId) {
+          closeGamesScanModal();
+          switchGame(swBtn.dataset.gameId);
         }
       });
     }
@@ -4656,6 +5678,11 @@
         }
         if (mId === "modal-conflicts") state.conflictsModal.open = false;
         if (mId === "modal-mod-files") state.modFilesModal.open = false;
+        if (mId === "modal-profiles") {
+          state.profilesModal.open = false;
+          state.profilesModal.editingId = null;
+        }
+        if (mId === "modal-games-scan") state.gamesScanModal.open = false;
         return;
       }
 
@@ -4716,14 +5743,18 @@
       if (file) uploadF4seArchive(file);
     });
     $("btn-f4se-browse-archive").addEventListener("click", () => {
+      const g = activeGame();
+      const seName = g.se_name || "Script Extender";
       openFsBrowser({
         mode: "file",
-        title: "Select F4SE Archive (.7z / .zip)",
+        title: `Select ${seName} Archive (.7z / .zip)`,
         startPath: (state.config && state.config.effective_downloads_dir) || "",
         onSelect: (chosenPath) => {
+          const curGame = activeGame();
+          const supportsShim = Boolean(curGame.se_supports_launcher_shim && curGame.launcher_exe_name);
           const shimCb = $("f4se-install-enable-shim");
           installF4seFromArchive(chosenPath, {
-            enableSteamShim: Boolean(shimCb && shimCb.checked),
+            enableSteamShim: supportsShim && Boolean(shimCb && shimCb.checked),
             btn: $("btn-f4se-browse-archive"),
           });
         },
@@ -5318,7 +6349,7 @@
     $("btn-confirm-cancel").addEventListener("click", () => closeConfirmDialog(false));
     $("btn-confirm-x").addEventListener("click", () => closeConfirmDialog(false));
 
-    // Close modals with Escape key
+    // Close modals & dropdowns with Escape key
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
       if (!$("modal-confirm").classList.contains("hidden")) {
@@ -5333,8 +6364,15 @@
       } else if (state.modFilesModal.open) {
         $("modal-mod-files").classList.add("hidden");
         state.modFilesModal.open = false;
+      } else if (state.profilesModal.open) {
+        closeProfilesModal();
+      } else if (state.gamesScanModal.open) {
+        closeGamesScanModal();
       } else if (state.installModal.open) {
         cancelInstallModal();
+      } else {
+        closeGameSwitcherMenu();
+        closeProfileSwitcherMenu();
       }
     });
   }
@@ -5349,6 +6387,9 @@
     const warmTasks = [loadMods(), loadDownloads(), loadPlugins(), loadF4seReleases(false), loadDisplaySettings(false)];
     if (!state.f4se) {
       warmTasks.push(loadF4seStatus());
+    }
+    if (!state.profiles.length) {
+      warmTasks.push(loadProfiles());
     }
     await Promise.allSettled(warmTasks);
     applyStatusUI();

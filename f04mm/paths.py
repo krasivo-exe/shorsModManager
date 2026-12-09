@@ -343,12 +343,15 @@ def detect_game_version(game_exe: Path, game_id: str = DEFAULT_GAME_ID) -> dict[
     return info
 
 
-def discover_game_installs(game_id: str = DEFAULT_GAME_ID) -> list[DiscoveredInstall]:
+def discover_game_installs(
+    game_id: str = DEFAULT_GAME_ID,
+    libraries: Iterable[Path] | None = None,
+) -> list[DiscoveredInstall]:
     """Scan Steam libraries and common Linux game directories for the specified Bethesda game."""
     spec = get_game(game_id)
-    libraries = discover_steam_libraries()
+    libs = list(libraries) if libraries is not None else discover_steam_libraries()
     candidates: list[tuple[Path, str]] = []
-    for lib in libraries:
+    for lib in libs:
         for folder in spec.steam_folder_names:
             candidates.append((lib / "steamapps" / "common" / folder, "Steam"))
 
@@ -368,7 +371,7 @@ def discover_game_installs(game_id: str = DEFAULT_GAME_ID) -> list[DiscoveredIns
         if rp in seen:
             continue
         seen.add(rp)
-        pfx = discover_proton_prefix(rp, libraries, game_id=spec.id)
+        pfx = discover_proton_prefix(rp, libs, game_id=spec.id)
         exe = find_case_insensitive(rp, spec.exe_name)
         ver_info = detect_game_version(exe, game_id=spec.id) if exe else {"version": "unknown"}
         found.append(
@@ -385,7 +388,8 @@ def discover_game_installs(game_id: str = DEFAULT_GAME_ID) -> list[DiscoveredIns
 
 def discover_all_games() -> dict[str, list[DiscoveredInstall]]:
     """Scan for installed copies of every supported Bethesda game."""
-    return {spec.id: discover_game_installs(spec.id) for spec in list_games()}
+    libs = discover_steam_libraries()
+    return {spec.id: discover_game_installs(spec.id, libraries=libs) for spec in list_games()}
 
 
 def discover_fallout4_installs() -> list[DiscoveredInstall]:
@@ -445,6 +449,20 @@ def resolve_game_paths(
     appdata_dir = (
         resolve_ci_subpath(user_dir, "AppData", "Local", spec.appdata_subdir) if user_dir else None
     )
+    if user_dir is not None and spec.id == "skyrimse":
+        _sse_alt_subdirs = ("Skyrim Special Edition GOG", "Skyrim Special Edition EPIC")
+        if documents_dir is not None and not documents_dir.is_dir():
+            for alt in _sse_alt_subdirs:
+                cand = resolve_ci_subpath(user_dir, "Documents", "My Games", alt)
+                if cand.is_dir():
+                    documents_dir = cand
+                    break
+        if appdata_dir is not None and not appdata_dir.is_dir():
+            for alt in _sse_alt_subdirs:
+                cand = resolve_ci_subpath(user_dir, "AppData", "Local", alt)
+                if cand.is_dir():
+                    appdata_dir = cand
+                    break
 
     custom_ini_name = spec.custom_ini_name or spec.base_ini_name
     prefs_ini_name = spec.prefs_ini_name

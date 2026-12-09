@@ -835,7 +835,9 @@ class DownloadManager:
             existing["status"] = "cancelled"
             existing["error"] = ""
             saved = self.store.upsert_download(existing)
-            self._emit("download_update", self._decorate_record(saved, bytes_per_sec=0.0))
+            payload = self._decorate_record(saved, bytes_per_sec=0.0)
+            payload["game_id"] = self.config_mgr.get().active_game
+            self._emit("download_update", payload)
             return True
 
         return was_active
@@ -874,7 +876,10 @@ class DownloadManager:
                         pass
 
         if deleted:
-            self._emit("download_deleted", {"id": download_id})
+            self._emit(
+                "download_deleted",
+                {"id": download_id, "game_id": self.config_mgr.get().active_game},
+            )
         return deleted
 
 

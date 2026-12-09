@@ -43,7 +43,7 @@ _RUNTIME_TEXT_RE = re.compile(
     r"(?:runtime|fallout\s*4(?:\s*runtime)?|skyrim(?:\s*se)?(?:\s*runtime)?|starfield(?:\s*runtime)?|game\s*version)\s*v?(\d+\.\d+\.\d+)",
     re.IGNORECASE,
 )
-_BARE_FO4_VER_RE = re.compile(r"\b(1\.(?:4|5|6|7|9|10|11|12|13|14|15)\.\d{1,4})\b")
+_BARE_FO4_VER_RE = re.compile(r"\b(1\.(?:4|5|6|7|9|10|11|12|13|14|15|16|17|18|19)\.\d{1,4})\b")
 
 
 class F4SEError(Exception):
@@ -117,12 +117,24 @@ def _extract_runtime_from_text(*texts: str, f4se_version: str = "", spec: GameSp
     m = _RUNTIME_TEXT_RE.search(combined)
     if m:
         return m.group(1)
-    m2 = _BARE_FO4_VER_RE.search(combined)
-    if m2:
-        return m2.group(1)
     if f4se_version and f4se_version in sp.se_known_runtimes:
         return sp.se_known_runtimes[f4se_version]
+    if sp.se_runtime_version_check:
+        norm_se_ver = _normalize_runtime_prefix(f4se_version) if f4se_version else ""
+        for m2 in _BARE_FO4_VER_RE.finditer(combined):
+            cand = m2.group(1)
+            if norm_se_ver and _normalize_runtime_prefix(cand) == norm_se_ver:
+                continue
+            return cand
     return ""
+
+
+def _is_fo3_anniversary_version(spec: GameSpec, game_version: str) -> bool:
+    """Return True for Fallout 3 v1.7.0.4+ (post-2021 Steam builds incompatible with stock FOSE)."""
+    if spec.id != "fallout3" or not game_version or game_version == "unknown":
+        return False
+    parts = [int(p) for p in game_version.split(".") if p.isdigit()]
+    return len(parts) >= 4 and (parts[0], parts[1], parts[2]) == (1, 7, 0) and parts[3] >= 4
 
 
 def _find_se_dlls(directory: Path, spec: GameSpec) -> list[dict[str, str]]:
@@ -302,11 +314,8 @@ def get_f4se_status(config: AppConfig) -> dict[str, Any]:
         runtime_match = installed
         runtime_mismatch = False
 
-    # Special FO3 Steam 1.7.0.4 check: FOSE does not work until Anniversary Patcher downgrades to 1.7.0.3
-    fo3_anniversary_warning = (
-        spec.id == "fallout3"
-        and game_version.startswith("1.7.0.4")
-    )
+    # Special FO3 Steam 1.7.0.4+ check: FOSE does not work until Anniversary Patcher downgrades to 1.7.0.3
+    fo3_anniversary_warning = _is_fo3_anniversary_version(spec, game_version)
 
     scripts_installed = False
     if spec.se_script_prefix:
@@ -330,7 +339,20 @@ def get_f4se_status(config: AppConfig) -> dict[str, Any]:
         else paths.data_dir
     )
     launcher_exe, _ = _find_launcher_exe(paths.install_dir, spec)
-    launcher_bak, _ = _find_launcher_backup(paths.install_dir, spec)
+    launcher_bak, bak_launcher_name = _find_launcher_backup(paths.install_dir, spec)
+    effective_launcher_name = (
+        launcher_exe.name
+        if launcher_exe is not None
+        else (bak_launcher_name if launcher_bak is not None else spec.launcher_exe_name)
+    )
+    if (
+        effective_launcher_name
+        and effective_launcher_name.lower() != spec.launcher_exe_name.lower()
+        and spec.se_loader_exe
+    ):
+        launch_opt = (
+            f"bash -c 'exec \"${{@/{effective_launcher_name}/{spec.se_loader_exe}}}\"' -- %command%"
+        )
 
     return {
         "game_id": spec.id,
@@ -340,7 +362,7 @@ def get_f4se_status(config: AppConfig) -> dict[str, Any]:
         "se_full_name": spec.se_full_name,
         "se_loader_exe": spec.se_loader_exe,
         "se_plugins_dir": "/".join(spec.se_plugins_dir),
-        "launcher_exe_name": spec.launcher_exe_name,
+        "launcher_exe_name": effective_launcher_name,
         "supports_launcher_shim": spec.se_supports_launcher_shim,
         "game_configured": True,
         "installed": installed,
@@ -836,9 +858,9 @@ def install_f4se_from_archive(
                 raise F4SEError(msg, status_code=409)
             warnings.append(msg)
 
-        if spec.id == "fallout3" and game_version.startswith("1.7.0.4"):
+        if _is_fo3_anniversary_version(spec, game_version):
             warnings.append(
-                "Fallout 3 v1.7.0.4 (Steam post-2021 update) is incompatible with stock FOSE. "
+                f"Fallout 3 v{game_version} (Steam post-2021 update) is incompatible with stock FOSE. "
                 "Apply the Fallout Anniversary Patcher (Nexus #24913) to enable FOSE."
             )
 
@@ -865,7 +887,9 @@ def install_f4se_from_archive(
             "sfse_readme.txt",
             "sfse_whatsnew.txt",
             "nvse_readme.txt",
+            "nvse_whatsnew.txt",
             "fose_readme.txt",
+            "fose_whatsnew.txt",
         }
         if spec.se_steam_loader_dll:
             allowed_lower.add(spec.se_steam_loader_dll.lower())

@@ -38,7 +38,51 @@
             <polyline points="6 9 12 15 18 9"/>
           </svg>
         </button>
-        <div class="game-switcher-menu hidden" id="game-switcher-menu" role="listbox" aria-label="Select Bethesda Game"></div>
+        <div class="game-switcher-menu hidden" id="game-switcher-menu" role="listbox" aria-label="Select Bethesda Game">
+          <div id="game-switcher-list" class="switcher-menu-list"></div>
+          <div class="switcher-menu-divider"></div>
+          <button class="switcher-menu-action" id="btn-game-switcher-scan-all" type="button">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <span>Scan All Bethesda Games...</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Per-Game Mod Profile Switcher -->
+      <div class="profile-switcher" id="profile-switcher">
+        <button class="profile-switcher-btn" id="profile-switcher-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Switch or manage mod profiles for the active game">
+          <span class="profile-switcher-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+              <circle cx="9" cy="7" r="4"/>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            </svg>
+          </span>
+          <span class="game-switcher-info">
+            <span class="game-switcher-label">PROFILE</span>
+            <span class="game-switcher-name" id="profile-switcher-name">Default</span>
+          </span>
+          <span class="pill pill-muted mono profile-count-pill" id="profile-switcher-count">0/0</span>
+          <svg class="game-switcher-caret" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polyline points="6 9 12 15 18 9"/>
+          </svg>
+        </button>
+        <div class="game-switcher-menu hidden" id="profile-switcher-menu" role="listbox" aria-label="Select Mod Profile">
+          <div id="profile-switcher-list" class="switcher-menu-list"></div>
+          <div class="switcher-menu-divider"></div>
+          <button class="switcher-menu-action" id="btn-open-profile-manager" type="button">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+              <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+              <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+              <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+            </svg>
+            <span>Manage Profiles...</span>
+          </button>
+        </div>
       </div>
 
       <nav class="nav-list">
@@ -140,11 +184,11 @@
       <header class="topbar">
         <div class="topbar-left">
           <h1 id="topbar-title">Setup &amp; Health</h1>
-          <span id="topbar-subtitle" class="topbar-subtitle">Fallout 4 Linux installation &amp; readiness diagnostics</span>
+          <span id="topbar-subtitle" class="topbar-subtitle">Bethesda game Linux installation &amp; readiness diagnostics</span>
         </div>
         <div class="topbar-right">
-          <button id="pill-game-profile" class="status-pill status-muted mono hidden" type="button" title="Detected Fallout 4 runtime, DLCs, and Next-Gen Creation Club bundle">
-            <span id="pill-game-profile-text">FO4 --</span>
+          <button id="pill-game-profile" class="status-pill status-muted mono hidden" type="button" title="Detected game runtime, DLCs, and Creation Club status">
+            <span id="pill-game-profile-text">--</span>
           </button>
 
           <button id="pill-install-status" class="status-pill status-warn" type="button" title="View Setup &amp; Health">
@@ -194,6 +238,12 @@
                     <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
                   </svg>
                   Auto-Discover
+                </button>
+                <button id="btn-scan-all-games" class="btn btn-secondary" type="button" title="Scan Steam, Flatpak, and Heroic libraries for all supported Bethesda games">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+                  </svg>
+                  Scan All Bethesda Games
                 </button>
               </div>
             </div>
@@ -278,8 +328,8 @@
 
             <div class="f4se-install-section">
               <div class="f4se-release-row">
-                <select id="f4se-release-select" class="input mono flex-1" aria-label="Select official F4SE release">
-                  <option value="">Click "Fetch Releases" to load F4SE versions...</option>
+                <select id="f4se-release-select" class="input mono flex-1" aria-label="Select official Script Extender release">
+                  <option value="">Click "Fetch Releases" to load versions...</option>
                 </select>
                 <button id="btn-f4se-fetch-releases" class="btn btn-secondary" type="button">Fetch Releases</button>
                 <button id="btn-f4se-install-official" class="btn btn-primary" type="button" disabled title="Click 'Fetch Releases' or sign in to Nexus Mods first">
@@ -449,7 +499,7 @@
                 <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
                 <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
               </svg>
-              <span><strong>Deployment needed:</strong> Your staged mod list or priority order has unapplied changes. Deploy to sync <code class="mono">Data/</code> and <code class="mono">plugins.txt</code>.</span>
+              <span id="mods-deploy-banner-text"><strong>Deployment needed:</strong> Your staged mod list or priority order has unapplied changes. Deploy to sync <code class="mono">Data/</code> and <code class="mono">plugins.txt</code>.</span>
             </div>
             <button id="btn-banner-deploy" class="btn btn-amber btn-sm" type="button">Deploy Now</button>
           </div>
@@ -471,7 +521,7 @@
                 </div>
               </div>
               <div class="toolbar-right">
-                <button id="btn-mods-check-deps" class="btn btn-secondary" type="button" title="Audit all enabled mods for missing plugin masters, F4SE, DLCs, and Nexus requirements">Check Dependencies</button>
+                <button id="btn-mods-check-deps" class="btn btn-secondary" type="button" title="Audit all enabled mods for missing plugin masters, Script Extender, DLCs, and Nexus requirements">Check Dependencies</button>
                 <button id="btn-open-conflicts" class="btn btn-secondary" type="button">
                   Conflicts <span id="mods-conflicts-badge" class="pill pill-muted mono">0</span>
                 </button>
@@ -522,7 +572,7 @@
               <div class="card-header">
                 <div>
                   <h2>Connect Nexus Mods Account</h2>
-                  <p class="muted">Authenticate with your Personal API Key to browse Fallout 4 mods, inspect files, and download directly or via <code class="mono">nxm://</code> links.</p>
+                  <p id="nexus-auth-subtitle" class="muted">Authenticate with your Personal API Key to browse mods, inspect files, and download directly or via <code class="mono">nxm://</code> links.</p>
                 </div>
                 <a class="btn btn-secondary" href="https://www.nexusmods.com/users/myaccount?tab=api" target="_blank" rel="noopener noreferrer">
                   Get Personal API Key ↗
@@ -658,8 +708,8 @@
                 <p id="plugins-card-subtitle" class="muted">Manage active plugins and write <code class="mono">plugins.txt</code> and <code class="mono">loadorder.txt</code>.</p>
               </div>
               <div class="btn-group">
-                <button id="btn-plugins-loot-update" class="btn btn-secondary" type="button" title="Download latest community Fallout 4 LOOT masterlist">Update LOOT List</button>
-                <button id="btn-plugins-autosort" class="btn btn-amber" type="button" title="Auto-sort plugins using TES4 masters, LOOT rules, and FO4 heuristics">Auto-Sort Plugins</button>
+                <button id="btn-plugins-loot-update" class="btn btn-secondary" type="button" title="Download latest community LOOT masterlist">Update LOOT List</button>
+                <button id="btn-plugins-autosort" class="btn btn-amber" type="button" title="Auto-sort plugins using TES4 masters, LOOT rules, and game heuristics">Auto-Sort Plugins</button>
                 <button id="btn-plugins-refresh" class="btn btn-secondary" type="button">Rescan Data/</button>
                 <button id="btn-plugins-save" class="btn btn-primary" type="button">Save Load Order</button>
               </div>
@@ -683,10 +733,10 @@
                 <span id="plugins-loot-status" class="mono stat-path">Built-in + MAST</span>
               </div>
               <div class="plugin-stat flex-1">
-                <span class="muted">plugins.txt Path</span>
+                <span id="plugins-txt-label" class="muted">plugins.txt Path</span>
                 <span id="plugins-txt-path" class="mono stat-path">--</span>
               </div>
-              <label class="switch-row" title="Sets chmod 444 on plugins.txt to prevent Fallout 4 from resetting your load order">
+              <label id="plugins-lock-label" class="switch-row" title="Sets chmod 444 on plugins.txt to prevent the game from resetting your load order">
                 <input id="plugins-lock-toggle" type="checkbox" class="switch-input" />
                 <span class="switch-track"></span>
                 <span>Read-Only Lock</span>
@@ -695,7 +745,7 @@
 
             <div id="plugins-unsaved-banner" class="alert-banner alert-warn hidden">
               <div class="alert-banner-body">
-                <span>You have unsaved load order changes. Click <strong>Save Load Order</strong> to write <code class="mono">plugins.txt</code>.</span>
+                <span id="plugins-unsaved-text">You have unsaved load order changes. Click <strong>Save Load Order</strong> to write <code class="mono">plugins.txt</code>.</span>
               </div>
               <button id="btn-plugins-banner-save" class="btn btn-amber btn-sm" type="button">Save Load Order</button>
             </div>
@@ -722,7 +772,7 @@
 
             <div id="plugins-empty" class="empty-state hidden">
               <h3>No plugins found in Data/</h3>
-              <p class="muted">Configure your Fallout 4 installation directory in Setup &amp; Health and deploy mods to manage plugins.</p>
+              <p id="plugins-empty-desc" class="muted">Configure your game installation directory in Setup &amp; Health and deploy mods to manage plugins.</p>
             </div>
           </div>
         </section>
@@ -844,7 +894,7 @@
 
                   <label class="toggle-item">
                     <div>
-                      <strong>Lock <code class="mono">plugins.txt</code> Read-Only</strong>
+                      <strong id="settings-lock-plugins-title">Lock <code class="mono">plugins.txt</code> Read-Only</strong>
                       <p id="settings-lock-plugins-desc" class="muted small">Prevents the game from wiping or disabling mod plugins when launched without Creation Club sync.</p>
                     </div>
                     <span class="switch-row">
@@ -995,6 +1045,87 @@
       <div class="modal-footer" id="dep-gate-footer">
         <button class="btn btn-secondary" data-close-modal="modal-dep-gate" type="button">Cancel</button>
         <button id="btn-dep-gate-proceed" class="btn btn-amber hidden" type="button">Deploy Anyway</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL 4C: PROFILE MANAGER ================= -->
+  <div id="modal-profiles" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-profiles-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-profiles-title">Mod Profiles</h3>
+          <p id="modal-profiles-subtitle" class="muted small">Each profile keeps its own mod enablement, priority order, conflict overrides, and plugin load order without duplicating staged files on disk.</p>
+        </div>
+        <button class="icon-btn modal-close" data-close-modal="modal-profiles" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="profile-create-form" class="profile-create-card">
+          <div class="profile-create-title">Create New Profile</div>
+          <div class="profile-create-grid">
+            <div class="form-field">
+              <label for="profile-create-name">Profile Name</label>
+              <input id="profile-create-name" type="text" class="input" maxlength="80" required placeholder="e.g. Survival Run, Vanilla+, Testing..." />
+            </div>
+            <div class="form-field">
+              <label for="profile-create-source">Starting Mod Setup</label>
+              <select id="profile-create-source" class="input">
+                <option value="__current__">Clone Current Profile</option>
+                <option value="__blank__">Blank Profile (All Mods Disabled)</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="profile-create-notes">Notes <span class="muted">(optional)</span></label>
+            <input id="profile-create-notes" type="text" class="input" maxlength="500" placeholder="Optional notes about load order, playthrough, or mod focus..." />
+          </div>
+          <div class="profile-create-footer">
+            <label class="f4se-inline-check">
+              <input id="profile-create-activate" type="checkbox" checked />
+              <span>Switch after creating</span>
+            </label>
+            <button id="btn-profile-create" class="btn btn-primary btn-sm" type="submit">Create Profile</button>
+          </div>
+        </form>
+
+        <div class="profiles-toolbar">
+          <span id="profiles-manager-count" class="muted small mono">1 profile</span>
+          <label class="f4se-inline-check">
+            <input id="profiles-auto-deploy-toggle" type="checkbox" />
+            <span>Deploy immediately when switching</span>
+          </label>
+        </div>
+
+        <div id="profiles-manager-list" class="profiles-manager-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close-modal="modal-profiles" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL 4D: SCAN ALL BETHESDA GAMES ================= -->
+  <div id="modal-games-scan" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-games-scan-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-games-scan-title">Scan All Bethesda Games</h3>
+          <p class="muted small">Auto-detect Steam, Flatpak Steam, and Heroic installs plus Proton prefixes for all supported Bethesda titles.</p>
+        </div>
+        <button class="icon-btn modal-close" data-close-modal="modal-games-scan" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="games-scan-toolbar">
+          <span id="games-scan-summary" class="muted small">Scanning Steam &amp; Proton libraries...</span>
+          <div class="btn-group">
+            <button id="btn-games-scan-refresh" class="btn btn-secondary btn-sm" type="button">Rescan</button>
+            <button id="btn-games-auto-configure" class="btn btn-primary btn-sm" type="button" disabled>Configure All Detected</button>
+          </div>
+        </div>
+        <div id="games-scan-list" class="games-scan-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close-modal="modal-games-scan" type="button">Close</button>
       </div>
     </div>
   </div>
