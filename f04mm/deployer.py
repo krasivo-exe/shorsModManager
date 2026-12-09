@@ -11,11 +11,11 @@ from typing import Any
 
 from .archive import KNOWN_DATA_DIRS
 from .config import AppConfig, StateStore, utc_now
+from .games import get_game
 from .paths import (
-    Fallout4Paths,
+    GamePaths,
     find_case_insensitive,
-    get_app_paths,
-    resolve_fallout4_paths,
+    resolve_game_paths,
 )
 
 VALID_DEPLOY_METHODS: set[str] = {"symlink", "hardlink", "copy"}
@@ -195,14 +195,15 @@ def resolve_linux_target_path(
     return target_path, "/".join(actual_parts)
 
 
-def _require_valid_paths(config: AppConfig) -> Fallout4Paths:
-    f4_paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
-    if f4_paths is None or not f4_paths.install_dir.is_dir() or not f4_paths.data_dir.is_dir():
+def _require_valid_paths(config: AppConfig) -> GamePaths:
+    spec = get_game(config.active_game)
+    g_paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
+    if g_paths is None or not g_paths.install_dir.is_dir() or not g_paths.data_dir.is_dir():
         raise DeployError(
-            "Invalid Fallout 4 installation path or Data directory not found. "
-            "Configure a valid Fallout 4 install path before deploying."
+            f"Invalid {spec.display_name} installation path or Data directory not found. "
+            f"Configure a valid {spec.display_name} install path before deploying."
         )
-    return f4_paths
+    return g_paths
 
 
 def _remove_file_or_symlink(path: Path) -> bool:
@@ -291,7 +292,7 @@ def _is_deployment_intact(target_path: Path, source_path: Path, method: str) -> 
 def _sync_plugins_after_deploy(
     config: AppConfig,
     store: StateStore,
-    f4_paths: Fallout4Paths,
+    f4_paths: GamePaths,
     warnings: list[str] | None = None,
 ) -> None:
     if f4_paths.appdata_dir is None:
@@ -307,10 +308,10 @@ def _sync_plugins_after_deploy(
 
 
 def deploy_mods(config: AppConfig, store: StateStore) -> dict[str, Any]:
-    """Deploy all enabled mods into Fallout 4's `Data/` directory with vanilla backups."""
+    """Deploy all enabled mods into the active game's `Data/` directory with vanilla backups."""
     f4_paths = _require_valid_paths(config)
     data_dir = f4_paths.data_dir
-    vanilla_backup_root = get_app_paths()["backups_dir"] / "vanilla"
+    vanilla_backup_root = config.effective_backups_dir() / "vanilla"
 
     effective_method = config.deploy_method if config.deploy_method in VALID_DEPLOY_METHODS else "symlink"
     warnings: list[str] = []
@@ -465,7 +466,7 @@ def purge_deployments(config: AppConfig, store: StateStore) -> dict[str, int]:
     """Remove all tracked deployed files, restore vanilla backups, and resync plugins.txt."""
     f4_paths = _require_valid_paths(config)
     data_dir = f4_paths.data_dir
-    vanilla_backup_root = get_app_paths()["backups_dir"] / "vanilla"
+    vanilla_backup_root = config.effective_backups_dir() / "vanilla"
 
     current = store.list_deployed_files()
     removed_count = 0
@@ -504,8 +505,10 @@ def uninstall_mod(
     archive_raw = str(mod.get("archive_path", ""))
     mod_name = str(mod.get("name", ""))
 
-    # Check if Fallout 4 install path is currently valid so we can cleanly redeploy
-    f4_paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
+    # Check if active game install path is currently valid so we can cleanly redeploy
+    f4_paths = resolve_game_paths(
+        config.install_path, config.proton_prefix, game_id=config.active_game
+    )
     can_deploy = (
         f4_paths is not None
         and f4_paths.install_dir.is_dir()

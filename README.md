@@ -1,6 +1,18 @@
-# VaultLink — Fallout 4 Mod Manager for Linux
+# VaultLink — Bethesda Mod Manager for Linux
 
-A **standalone Linux desktop** Fallout 4 mod manager built specifically for Steam Proton, Flatpak Steam, Wine/Lutris, and SteamOS — independent of your web browser, with zero pip dependencies required.
+A **standalone Linux desktop** mod manager for Bethesda games built specifically for Steam Proton, Flatpak Steam, Wine/Lutris, and SteamOS — independent of your web browser, with zero `pip` dependencies required.
+
+### Supported Games
+| Game | Steam App ID(s) | Script Extender | Load Order Engine | LOOT Masterlist |
+|---|---|---|---|---|
+| **Fallout 4** | `377160` | F4SE | `*Plugins.txt` + ESL (`FE`) | `loot/fallout4` |
+| **Skyrim Special Edition / AE** | `489830` | SKSE64 | `*Plugins.txt` + `Skyrim.ccc` + ESL (`FE`) | `loot/skyrimse` |
+| **Fallout: New Vegas** | `22380`, `22490` | xNVSE (GitHub + Nexus) | Timestamp (`mtime`) + plain `plugins.txt` | `loot/falloutnv` |
+| **Fallout 3 / GOTY** | `22370`, `22300` | FOSE | Timestamp (`mtime`) + plain `plugins.txt` | `loot/fallout3` |
+| **Skyrim (Original / LE)** | `72850` | SKSE | Plain `plugins.txt` + `loadorder.txt` | `loot/skyrim` |
+| **Starfield** | `1716740` | SFSE (Launch Options) | `*Plugins.txt` + Medium (`FD`) + Light (`FE`) | `loot/starfield` |
+
+Each game gets its own **isolated SQLite database, staging folder, downloads folder, vanilla backups, and LOOT cache**, with a one-click **Game Switcher** in the sidebar and automatic `nxm://` game routing.
 
 ## Why VaultLink?
 Vortex runs through Wine/Proton and frequently breaks on Linux with broken symlinks, case-sensitivity bugs, missing `compatdata` detection, and flaky `nxm://` protocol handling. VaultLink runs natively on Linux inside its own standalone GTK/WebKit desktop window (completely independent of your browser) and handles every Linux/Proton quirk automatically.

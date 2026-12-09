@@ -29,6 +29,7 @@ from f04mm.desktop import (  # noqa: E402
     run_desktop_window,
 )
 from f04mm.diagnostics import run_health_checks  # noqa: E402
+from f04mm.games import GAME_ORDER, get_game  # noqa: E402
 from f04mm.nexus import register_nxm_handler  # noqa: E402
 from f04mm.server import (  # noqa: E402
     VaultLinkApp,
@@ -81,11 +82,14 @@ def forward_nxm_to_running_server(uri: str) -> tuple[bool, int, str]:
         return False, 0, ""
 
 
-def print_health_report() -> int:
+def print_health_report(game_id: str | None = None) -> int:
     """Run health checks and print a readable terminal summary."""
     cfg_mgr = ConfigManager()
-    store = StateStore()
     cfg = cfg_mgr.get()
+    if game_id:
+        cfg = cfg.for_game(game_id)
+    spec = get_game(cfg.active_game)
+    store = StateStore(game_id=spec.id)
     report = run_health_checks(cfg, store)
 
     use_color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
@@ -96,7 +100,7 @@ def print_health_report() -> int:
         "info": "\033[36m[INFO]\033[0m" if use_color else "[INFO]",
     }
 
-    print(f"{APP_DISPLAY_NAME} v{APP_VERSION} — Health Check")
+    print(f"{APP_DISPLAY_NAME} v{APP_VERSION} — {spec.display_name} Health Check")
     print("=" * 64)
     for chk in report.get("checks", []):
         badge = status_badges.get(chk.get("status", "info"), "[INFO]")
@@ -117,11 +121,14 @@ def print_health_report() -> int:
         f"| Ready: {'YES' if report.get('ready') else 'NO'}"
     )
     if game_info.get("version") and game_info.get("version") != "unknown":
-        f4se_str = "Installed" if game_info.get("f4se_installed") else "Not detected"
-        print(f"Game:    {game_info.get('edition')} (v{game_info.get('version')}) | F4SE: {f4se_str}")
+        se_label = spec.se_name or "SE"
+        se_str = "Installed" if game_info.get("f4se_installed") else "Not detected"
+        print(f"Game:    {game_info.get('edition')} (v{game_info.get('version')}) | {se_label}: {se_str}")
 
     backends = detect_desktop_backends()
-    print(f"Desktop: {', '.join(backends) if backends else 'none detected (install python3-gi gir1.2-webkit2-4.1)'}")
+    print(
+        f"Desktop: {', '.join(backends) if backends else 'none detected (Arch: pacman -S python-gobject webkit2gtk-4.1 | Debian: apt install python3-gi gir1.2-webkit2-4.1)'}"
+    )
     return 0
 
 
@@ -181,9 +188,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Register VaultLink as the Linux desktop handler for nxm:// links and exit.",
     )
     parser.add_argument(
+        "--game",
+        choices=GAME_ORDER,
+        default=None,
+        help="Select active Bethesda game on startup (e.g. fallout4, skyrimse, newvegas, fallout3, skyrim, starfield).",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
-        help="Run Fallout 4 modding health checks and print a terminal summary.",
+        help="Run Bethesda modding health checks and print a terminal summary.",
     )
     return parser
 
@@ -201,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.check:
-        return print_health_report()
+        return print_health_report(game_id=args.game)
 
     if args.nxm:
         reachable, code, msg = forward_nxm_to_running_server(args.nxm)
@@ -210,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
             return code
 
     app = VaultLinkApp(launcher_script=script_path)
+    if args.game:
+        app.switch_game(args.game)
     desired_port = args.port if args.port is not None else int(app.config_mgr.get().port or 8476)
     server, actual_port = create_server(host=args.host, port=desired_port, app=app)
     url = f"http://{args.host}:{actual_port}"
@@ -221,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
 
         def _worker() -> None:
             try:
-                res = app.download_manager.handle_nxm_uri(nxm_uri)
+                res = app.handle_nxm_uri(nxm_uri)
                 app.broker.publish("nxm_received", {"uri": nxm_uri, **res})
                 dl = res.get("download") or {}
                 print(f"Started NXM download: {dl.get('mod_name') or dl.get('file_name') or nxm_uri}")

@@ -17,17 +17,31 @@ KNOWN_DATA_DIRS: set[str] = {
     "textures",
     "meshes",
     "materials",
+    "geometries",
     "scripts",
     "sound",
     "music",
     "interface",
+    "menus",
     "strings",
     "vis",
     "lodsettings",
+    "distantlod",
+    "terrain",
+    "planetdata",
+    "facegen",
     "programs",
+    "config",
     "f4se",
+    "skse",
+    "nvse",
+    "fose",
+    "sfse",
     "mcm",
     "tools",
+    "calientetools",
+    "netscriptframework",
+    "nemesis_engine",
     "seq",
     "video",
     "docs",
@@ -36,7 +50,7 @@ KNOWN_DATA_DIRS: set[str] = {
     "misc",
 }
 
-KNOWN_DATA_EXTS: set[str] = {".esp", ".esm", ".esl", ".ba2"}
+KNOWN_DATA_EXTS: set[str] = {".esp", ".esm", ".esl", ".ba2", ".bsa"}
 PLUGIN_EXTS: set[str] = {".esp", ".esm", ".esl"}
 JUNK_NAMES: set[str] = {"__macosx", ".ds_store", "thumbs.db"}
 

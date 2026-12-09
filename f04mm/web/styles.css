@@ -128,6 +128,145 @@ html, body {
   font-size: 10.5px;
 }
 
+/* Active Bethesda Game Switcher */
+.game-switcher {
+  position: relative;
+  margin-bottom: 12px;
+}
+
+.game-switcher-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.game-switcher-btn:hover,
+.game-switcher-btn[aria-expanded="true"] {
+  border-color: var(--emerald-border);
+  background: var(--bg-hover);
+}
+
+.game-switcher-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.game-switcher-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+  line-height: 1.1;
+}
+
+.game-switcher-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
+}
+
+.game-switcher-caret {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+}
+
+.game-switcher-btn[aria-expanded="true"] .game-switcher-caret {
+  transform: rotate(180deg);
+}
+
+.game-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-dim);
+}
+
+.game-status-dot.dot-ok {
+  background: var(--emerald);
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.55);
+}
+
+.game-status-dot.dot-warn {
+  background: var(--amber);
+}
+
+.game-switcher-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.game-switcher-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.game-switcher-item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.game-switcher-item.active {
+  background: var(--emerald-bg);
+  border-color: var(--emerald-border);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.game-switcher-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.game-switcher-item-meta {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
 .nav-list {
   display: flex;
   flex-direction: column;

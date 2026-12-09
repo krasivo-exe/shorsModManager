@@ -12,14 +12,15 @@ from typing import Any
 from . import APP_NAME, APP_VERSION, GAME_DOMAIN
 from .config import AppConfig, StateStore
 from .f4se import F4SE_NEXUS_MOD_ID, get_f4se_status
+from .games import DEFAULT_GAME_ID, get_game
 from .nexus import manual_nexus_download_url
 from .plugins import inspect_plugin_header
 from .paths import (
     detect_game_content,
     detect_game_version,
     get_app_paths,
-    is_valid_fallout4_dir,
-    resolve_fallout4_paths,
+    is_valid_game_dir,
+    resolve_game_paths,
 )
 
 NEXUS_GRAPHQL_URL = "https://api.nexusmods.com/v2/graphql"
@@ -219,22 +220,31 @@ def fetch_nexus_requirements(
 
 
 def build_local_profile(config: AppConfig, store: StateStore) -> dict[str, Any]:
-    """Build a snapshot of the user's local Fallout 4 runtime, DLCs, CC bundle, F4SE, and installed mods."""
-    paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
-    configured = bool(paths and is_valid_fallout4_dir(paths.install_dir))
+    """Build a snapshot of the user's local game runtime, DLCs, CC bundle, Script Extender, and mods."""
+    spec = get_game(config.active_game)
+    paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
+    configured = bool(paths and is_valid_game_dir(paths.install_dir, spec.id))
 
-    ver_info = detect_game_version(paths.game_exe) if configured and paths else {"version": "unknown", "edition": "Unknown"}
-    content = detect_game_content(paths.data_dir) if configured and paths else {
-        "dlcs": [],
-        "dlc_count": 0,
-        "dlc_total": 6,
-        "has_all_dlcs": False,
-        "next_gen_cc": [],
-        "next_gen_cc_count": 0,
-        "next_gen_cc_total": 9,
-        "has_next_gen_cc": False,
-        "total_cc_count": 0,
-    }
+    ver_info = (
+        detect_game_version(paths.game_exe, game_id=spec.id)
+        if configured and paths
+        else {"version": "unknown", "edition": "Unknown"}
+    )
+    content = (
+        detect_game_content(paths.data_dir, game_id=spec.id)
+        if configured and paths
+        else {
+            "dlcs": [],
+            "dlc_count": 0,
+            "dlc_total": len(spec.official_dlcs),
+            "has_all_dlcs": len(spec.official_dlcs) == 0,
+            "next_gen_cc": [],
+            "next_gen_cc_count": 0,
+            "next_gen_cc_total": len(spec.bundled_cc_plugins),
+            "has_next_gen_cc": False,
+            "total_cc_count": 0,
+        }
+    )
     f4se = get_f4se_status(config)
 
     version = str(ver_info.get("version", "unknown"))
@@ -244,10 +254,16 @@ def build_local_profile(config: AppConfig, store: StateStore) -> dict[str, Any]:
     short_ver = ""
     if len(nums) >= 3:
         short_ver = f"{nums[0]}.{nums[1]}.{nums[2]}"
-        if (nums[0], nums[1]) >= (1, 11) or ((nums[0], nums[1]) == (1, 10) and nums[2] >= 980):
-            is_next_gen = True
-        elif (nums[0], nums[1]) == (1, 10) and nums[2] <= 163:
-            is_pre_next_gen = True
+        if spec.id == "fallout4":
+            if (nums[0], nums[1]) >= (1, 11) or ((nums[0], nums[1]) == (1, 10) and nums[2] >= 980):
+                is_next_gen = True
+            elif (nums[0], nums[1]) == (1, 10) and nums[2] <= 163:
+                is_pre_next_gen = True
+        elif spec.id == "skyrimse":
+            if (nums[0], nums[1]) >= (1, 6):
+                is_next_gen = True
+            elif (nums[0], nums[1], nums[2]) == (1, 5, 97):
+                is_pre_next_gen = True
 
     mods = store.list_mods()
     installed_mod_ids: set[int] = set()
@@ -281,6 +297,13 @@ def build_local_profile(config: AppConfig, store: StateStore) -> dict[str, Any]:
             pass
 
     return {
+        "game_id": spec.id,
+        "game_name": spec.display_name,
+        "nexus_domain": spec.nexus_domain,
+        "se_name": spec.se_name,
+        "se_full_name": spec.se_full_name,
+        "se_nexus_mod_id": spec.se_nexus_mod_id,
+        "se_plugins_dir": spec.se_plugins_dir,
         "configured": configured,
         "version": version,
         "short_version": short_ver,
@@ -312,7 +335,20 @@ def _evaluate_requirements(
     mod_info: dict[str, Any],
     profile: dict[str, Any],
 ) -> dict[str, Any]:
-    """Cross-check Nexus DLC & mod requirements against the user's installed game, DLCs, F4SE, and mods."""
+    """Cross-check Nexus DLC & mod requirements against the user's active game, DLCs, SE, and mods."""
+    spec = get_game(profile.get("game_id") or DEFAULT_GAME_ID)
+    game_dlcs = [
+        (re.compile(d.pattern, re.I), d.esm, d.display_name)
+        for d in spec.official_dlcs
+    ] or DLC_NAME_TO_ESM
+    se_name = spec.se_name or "F4SE"
+    se_full = spec.se_full_name or "Script Extender"
+    se_mod_id = spec.se_nexus_mod_id
+    se_regex = re.compile(
+        rf"\b({re.escape(se_name.lower())}|{re.escape(se_full.lower())}|script\s+extender)\b",
+        re.I,
+    )
+
     dlc_items: list[dict[str, Any]] = []
     mod_items: list[dict[str, Any]] = []
     seen_dlcs: set[str] = set()
@@ -322,7 +358,7 @@ def _evaluate_requirements(
         notes = str(d.get("notes") or "")
         matched_esm = ""
         display_name = raw_name
-        for rx, esm, canon in DLC_NAME_TO_ESM:
+        for rx, esm, canon in game_dlcs:
             if rx.search(raw_name):
                 matched_esm = esm
                 display_name = canon
@@ -335,9 +371,9 @@ def _evaluate_requirements(
         is_opt = _is_optional_note(notes)
         if matched_esm:
             satisfied = matched_esm.lower() in profile["dlcs_lower"]
-        elif re.search(r"^(fallout\s*4|base\s*game)$", raw_name.strip(), re.I):
+        elif re.search(r"^(fallout\s*(?:3|4|new\s*vegas)|skyrim(?:\s*special\s*edition)?|starfield|base\s*game)$", raw_name.strip(), re.I):
             satisfied = bool(profile["configured"])
-        elif re.search(r"(next[- ]?gen|creation\s*club|enclave|hellfire|x-02|remnants)", raw_name, re.I):
+        elif re.search(r"(next[- ]?gen|anniversary|creation\s*club|enclave|hellfire|x-02|remnants)", raw_name, re.I):
             satisfied = bool(profile["has_next_gen_cc"])
         else:
             # Unmapped/special expansion entry (e.g. High-Res Texture Pack): treat as advisory, not a hard block
@@ -360,9 +396,7 @@ def _evaluate_requirements(
         rname = str(nr.get("name") or "")
         rname_low = rname.lower()
         notes = str(nr.get("notes") or "")
-        is_f4se = (rmid == F4SE_NEXUS_MOD_ID) or bool(
-            re.search(r"\b(f4se|fallout\s*4\s*script\s*extender)\b", rname_low)
-        )
+        is_f4se = (se_mod_id is not None and rmid == se_mod_id) or bool(se_regex.search(rname_low))
         is_external = bool(nr.get("external", False))
         # External tools (VC++ redist, 7-Zip, Steam, etc.) cannot be verified locally — treat as advisory
         optional = _is_optional_note(notes) or (is_external and not is_f4se)
@@ -372,7 +406,7 @@ def _evaluate_requirements(
         staged_files = profile.get("installed_staged_files") or set()
         if is_f4se:
             satisfied = bool(profile["f4se_installed"])
-            satisfied_reason = f"F4SE {profile['f4se_version'] or 'installed'}" if satisfied else ""
+            satisfied_reason = f"{se_name} {profile['f4se_version'] or 'installed'}" if satisfied else ""
         elif rmid and int(rmid) in profile["installed_mod_ids"]:
             satisfied = True
             satisfied_reason = f"Installed (Nexus #{rmid})"
@@ -383,7 +417,11 @@ def _evaluate_requirements(
             satisfied_reason = "Address Library database detected"
         else:
             # Fuzzy name match against enabled installed mod names, archive stems, and plugin names
-            stop = {"for", "the", "and", "fallout", "mod", "f4se", "plugins", "plugin", "edition", "next", "gen"}
+            stop = {
+                "for", "the", "and", "fallout", "skyrim", "starfield", "vegas",
+                "mod", "f4se", "skse", "skse64", "nvse", "xnvse", "fose", "sfse",
+                "plugins", "plugin", "edition", "special", "next", "gen",
+            }
             tokens = [t for t in re.findall(r"[a-z0-9]+", rname_low) if len(t) >= 3 and t not in stop]
             all_installed_haystacks = list(installed_names_low) + [
                 Path(p).stem.lower() for p in profile["installed_plugins"]
@@ -405,7 +443,7 @@ def _evaluate_requirements(
         mod_items.append(
             {
                 "mod_id": rmid,
-                "domain": nr.get("domain") or GAME_DOMAIN,
+                "domain": nr.get("domain") or spec.nexus_domain,
                 "name": rname,
                 "url": nr.get("url") or "",
                 "notes": notes,
@@ -417,28 +455,36 @@ def _evaluate_requirements(
             }
         )
 
-    # Fallback: if GraphQL wasn't available, scan description for obvious F4SE / All DLC hints
+    # Fallback: if GraphQL wasn't available, scan description for obvious SE / All DLC hints
     if not raw_reqs.get("fetched"):
         desc = f"{mod_info.get('summary') or ''} {mod_info.get('description') or ''}"
-        if re.search(r"\b(requires?\s+f4se|f4se\s+is\s+required|fallout\s*4\s*script\s*extender)\b", desc, re.I):
+        se_desc_re = re.compile(
+            rf"\b(requires?\s+{re.escape(se_name)}|{re.escape(se_name)}\s+is\s+required|{re.escape(se_full)})\b",
+            re.I,
+        )
+        if se_desc_re.search(desc):
             mod_items.append(
                 {
-                    "mod_id": F4SE_NEXUS_MOD_ID,
-                    "domain": GAME_DOMAIN,
-                    "name": "Fallout 4 Script Extender (F4SE)",
-                    "url": f"https://www.nexusmods.com/{GAME_DOMAIN}/mods/{F4SE_NEXUS_MOD_ID}",
+                    "mod_id": se_mod_id,
+                    "domain": spec.nexus_domain,
+                    "name": f"{se_full} ({se_name})",
+                    "url": (
+                        f"https://www.nexusmods.com/{spec.nexus_domain}/mods/{se_mod_id}"
+                        if se_mod_id
+                        else spec.se_silverlock_url
+                    ),
                     "notes": "Mentioned in mod description",
                     "external": False,
                     "is_f4se": True,
                     "optional": False,
                     "satisfied": bool(profile["f4se_installed"]),
-                    "satisfied_reason": "F4SE installed" if profile["f4se_installed"] else "",
+                    "satisfied_reason": f"{se_name} installed" if profile["f4se_installed"] else "",
                 }
             )
-        if re.search(r"\b(requires?\s+all\s+dlcs?|all\s+6\s+dlcs?\s+required)\b", desc, re.I):
+        if spec.official_dlcs and re.search(r"\b(requires?\s+all\s+dlcs?|all\s+\d+\s+dlcs?\s+required)\b", desc, re.I):
             dlc_items.append(
                 {
-                    "name": "All 6 Official DLCs",
+                    "name": f"All {len(spec.official_dlcs)} Official DLCs",
                     "esm": "",
                     "notes": "Mentioned in mod description",
                     "optional": False,
@@ -736,7 +782,7 @@ def analyze_nexus_mod(
 
     # Build a crisp summary verdict
     if not profile["configured"]:
-        verdict = "Configure your Fallout 4 path in Setup & Health for tailored version/DLC matching."
+        verdict = f"Configure your {profile.get('game_name') or 'game'} path in Setup & Health for tailored version/DLC matching."
         verdict_level = "info"
     elif requirements["missing_required_count"] > 0:
         verdict = (
@@ -799,12 +845,15 @@ def check_archive_dependencies(
     store: StateStore,
     *,
     nexus_mod_id: int | None = None,
-    domain: str = GAME_DOMAIN,
+    domain: str = "",
     archive_name: str = "",
     has_fomod: bool = False,
     fetch_nexus: bool = True,
 ) -> dict[str, Any]:
-    """Inspect an extracted mod archive for missing plugin masters, F4SE DLLs, DLCs, and Nexus requirements."""
+    """Inspect an extracted mod archive for missing plugin masters, Script Extender DLLs, DLCs, and Nexus reqs."""
+    spec = get_game(config.active_game)
+    eff_domain = domain or spec.nexus_domain
+    se_dir_part = spec.se_plugins_dir[0].lower() if spec.se_plugins_dir else "f4se"
     profile = build_local_profile(config, store)
 
     # Collect all plugins currently available in Data/ + enabled staged mods + inside this archive
@@ -814,9 +863,6 @@ def check_archive_dependencies(
         if rel.endswith((".esm", ".esl", ".esp")):
             available_plugins.add(Path(rel).name.lower())
 
-    # For FOMOD archives, optional/compatibility patch folders inside the archive haven't been
-    # chosen yet — scanning all of them would falsely flag unselected patches' masters as missing.
-    # Deploy Mods audits the exact plugins actually staged after the FOMOD finishes.
     archive_plugin_paths: list[Path] = []
     has_f4se_dll = False
     if not has_fomod and extract_dir.is_dir():
@@ -829,14 +875,14 @@ def check_archive_dependencies(
             if p.suffix.lower() in (".esm", ".esl", ".esp"):
                 archive_plugin_paths.append(p)
                 available_plugins.add(p.name.lower())
-            if p.suffix.lower() == ".dll" and "f4se" in parts_low and "plugins" in parts_low:
+            if p.suffix.lower() == ".dll" and se_dir_part in parts_low and "plugins" in parts_low:
                 has_f4se_dll = True
 
     # 1. Check binary TES4 MAST headers on every plugin in the archive
     missing_masters: list[dict[str, str]] = []
     seen_mm: set[tuple[str, str]] = set()
     for ppath in archive_plugin_paths:
-        info = inspect_plugin_header(ppath)
+        info = inspect_plugin_header(ppath, game_id=spec.id)
         for mast in info.get("masters", []):
             m_low = str(mast).lower()
             if m_low not in available_plugins:
@@ -845,7 +891,7 @@ def check_archive_dependencies(
                     seen_mm.add(key)
                     missing_masters.append({"plugin": ppath.name, "master": str(mast)})
 
-    # 2. Check F4SE native plugin DLL requirement
+    # 2. Check Script Extender native plugin DLL requirement
     missing_f4se = bool(has_f4se_dll and not profile["f4se_installed"])
 
     # 3. Check Nexus GraphQL requirements (if nexus_mod_id is known or inferred from filename)
@@ -854,7 +900,7 @@ def check_archive_dependencies(
     missing_nexus_reqs: list[dict[str, Any]] = []
 
     if fetch_nexus and effective_mod_id:
-        raw_reqs = fetch_nexus_requirements(int(effective_mod_id), domain, api_key=config.nexus_api_key)
+        raw_reqs = fetch_nexus_requirements(int(effective_mod_id), eff_domain, api_key=config.nexus_api_key)
         if raw_reqs.get("fetched"):
             evaluated = _evaluate_requirements(raw_reqs, {}, profile)
             for d in evaluated["dlc_requirements"]:
@@ -876,7 +922,7 @@ def check_archive_dependencies(
     if missing_masters:
         parts.append(f"{len(missing_masters)} missing plugin master(s)")
     if missing_f4se:
-        parts.append("F4SE required")
+        parts.append(f"{spec.se_name or 'Script Extender'} required")
     if missing_dlcs:
         parts.append(f"{len(missing_dlcs)} missing DLC(s)")
     if missing_nexus_reqs:
@@ -895,6 +941,8 @@ def check_archive_dependencies(
         "missing_count": missing_count,
         "missing_masters": missing_masters,
         "missing_f4se": missing_f4se,
+        "missing_se": missing_f4se,
+        "se_name": spec.se_name,
         "missing_dlcs": missing_dlcs,
         "missing_nexus_reqs": missing_nexus_reqs,
         "nexus_mod_id": effective_mod_id,
@@ -955,12 +1003,14 @@ def check_all_enabled_mods_dependencies(
     *,
     fetch_nexus: bool = True,
 ) -> dict[str, Any]:
-    """Audit ALL currently enabled installed mods for missing plugin masters, F4SE, DLCs, and Nexus requirements."""
+    """Audit ALL currently enabled installed mods for missing plugin masters, Script Extender, DLCs, and Nexus reqs."""
+    spec = get_game(config.active_game)
+    se_dll_substr = (
+        "/".join(spec.se_plugins_dir).lower() + "/" if spec.se_plugins_dir else "f4se/plugins/"
+    )
     profile = build_local_profile(config, store)
     mods = [m for m in store.list_mods() if m.get("enabled")]
 
-    # Available plugins = vanilla/unmanaged plugins in Data/ (excluding currently deployed files from disabled mods)
-    # PLUS all plugins provided by currently ENABLED mods.
     deployed_mod_ids = {int(d["mod_id"]) for d in store.list_deployed_files()}
     enabled_mod_ids = {int(m["id"]) for m in mods}
     disabled_deployed_plugins = {
@@ -999,12 +1049,12 @@ def check_all_enabled_mods_dependencies(
         for f in files:
             norm = str(f.get("norm_path") or "")
             rel = str(f.get("rel_path") or "")
-            if norm.endswith(".dll") and "f4se/plugins/" in norm:
+            if norm.endswith(".dll") and se_dll_substr in norm:
                 has_f4se_dll = True
             if norm.endswith((".esm", ".esl", ".esp")):
                 plugin_path = staging / rel
                 if plugin_path.is_file():
-                    info = inspect_plugin_header(plugin_path)
+                    info = inspect_plugin_header(plugin_path, game_id=spec.id)
                     for mast in info.get("masters", []):
                         m_low = str(mast).lower()
                         if m_low not in available_plugins:
@@ -1020,7 +1070,7 @@ def check_all_enabled_mods_dependencies(
         nmid = m.get("nexus_mod_id")
         if not nmid and m.get("archive_path"):
             nmid = infer_nexus_mod_id_from_filename(Path(str(m["archive_path"])).name)
-        domain = str(m.get("nexus_domain") or GAME_DOMAIN)
+        domain = str(m.get("nexus_domain") or spec.nexus_domain)
 
         if fetch_nexus and nmid:
             raw_reqs = fetch_nexus_requirements_cached(
@@ -1056,6 +1106,8 @@ def check_all_enabled_mods_dependencies(
                     "missing_count": mod_missing_count,
                     "missing_masters": missing_masters,
                     "missing_f4se": missing_f4se,
+                    "missing_se": missing_f4se,
+                    "se_name": spec.se_name,
                     "missing_dlcs": missing_dlcs,
                     "missing_nexus_reqs": missing_nexus_reqs,
                 }

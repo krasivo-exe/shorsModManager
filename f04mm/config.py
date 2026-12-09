@@ -13,7 +13,40 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .paths import get_app_paths
+from .games import DEFAULT_GAME_ID, GAMES, game_spec_to_dict, get_game
+from .paths import get_app_paths, get_game_paths
+
+PER_GAME_FIELDS: tuple[str, ...] = (
+    "install_path",
+    "proton_prefix",
+    "staging_dir",
+    "downloads_dir",
+    "deploy_method",
+    "lock_plugins_txt",
+    "normalize_case",
+    "auto_deploy_on_change",
+    "watch_downloads_dir",
+)
+
+GLOBAL_FIELDS: tuple[str, ...] = (
+    "nexus_api_key",
+    "nexus_user",
+    "port",
+)
+
+
+def _default_game_profile() -> dict[str, Any]:
+    return {
+        "install_path": "",
+        "proton_prefix": "",
+        "staging_dir": "",
+        "downloads_dir": "",
+        "deploy_method": "symlink",
+        "lock_plugins_txt": False,
+        "normalize_case": True,
+        "auto_deploy_on_change": False,
+        "watch_downloads_dir": "",
+    }
 
 
 def utc_now() -> str:
@@ -34,20 +67,69 @@ class AppConfig:
     auto_deploy_on_change: bool = False
     watch_downloads_dir: str = ""
     port: int = 8476
+    active_game: str = DEFAULT_GAME_ID
+    games: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        try:
+            self.active_game = get_game(self.active_game).id
+        except ValueError:
+            self.active_game = DEFAULT_GAME_ID
+        if not isinstance(self.games, dict):
+            self.games = {}
+        # Ensure active game profile is always synchronized with top-level fields
+        active_prof = dict(_default_game_profile())
+        existing = self.games.get(self.active_game)
+        if isinstance(existing, dict):
+            for k in PER_GAME_FIELDS:
+                if k in existing:
+                    active_prof[k] = existing[k]
+        # Top-level non-default values override an empty profile (e.g. direct AppConfig(install_path=...))
+        defaults = _default_game_profile()
+        for k in PER_GAME_FIELDS:
+            cur = getattr(self, k)
+            if cur != defaults[k] or k not in (existing or {}):
+                active_prof[k] = cur
+            else:
+                setattr(self, k, active_prof[k])
+        self.games[self.active_game] = active_prof
 
     def effective_staging_dir(self) -> Path:
         if self.staging_dir:
             p = Path(self.staging_dir).expanduser()
             p.mkdir(parents=True, exist_ok=True)
             return p
-        return get_app_paths()["staging_dir"]
+        return get_game_paths(self.active_game)["staging_dir"]
 
     def effective_downloads_dir(self) -> Path:
         if self.downloads_dir:
             p = Path(self.downloads_dir).expanduser()
             p.mkdir(parents=True, exist_ok=True)
             return p
-        return get_app_paths()["downloads_dir"]
+        return get_game_paths(self.active_game)["downloads_dir"]
+
+    def effective_backups_dir(self) -> Path:
+        return get_game_paths(self.active_game)["backups_dir"]
+
+    def for_game(self, game_id: str) -> AppConfig:
+        """Return an AppConfig hydrated with the stored profile for `game_id`."""
+        gid = get_game(game_id).id
+        prof = dict(_default_game_profile())
+        stored = self.games.get(gid)
+        if isinstance(stored, dict):
+            for k in PER_GAME_FIELDS:
+                if k in stored:
+                    prof[k] = stored[k]
+        games_copy = {k: dict(v) for k, v in self.games.items() if isinstance(v, dict)}
+        games_copy[gid] = dict(prof)
+        return AppConfig(
+            **prof,
+            nexus_api_key=self.nexus_api_key,
+            nexus_user=dict(self.nexus_user),
+            port=self.port,
+            active_game=gid,
+            games=games_copy,
+        )
 
     def to_public_dict(self) -> dict[str, Any]:
         """Serialize config without exposing raw API key or private account fields."""
@@ -66,6 +148,7 @@ class AppConfig:
         )
         d["effective_staging_dir"] = str(self.effective_staging_dir())
         d["effective_downloads_dir"] = str(self.effective_downloads_dir())
+        d["game"] = game_spec_to_dict(get_game(self.active_game))
         return d
 
 
@@ -80,10 +163,45 @@ class ConfigManager:
             return AppConfig()
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-            valid_fields = {f for f in AppConfig.__dataclass_fields__}
-            filtered = {k: v for k, v in raw.items() if k in valid_fields}
-            return AppConfig(**filtered)
-        except (OSError, json.JSONDecodeError, TypeError):
+            if not isinstance(raw, dict):
+                return AppConfig()
+            active_game = raw.get("active_game") or DEFAULT_GAME_ID
+            try:
+                active_game = get_game(str(active_game)).id
+            except ValueError:
+                active_game = DEFAULT_GAME_ID
+
+            raw_games = raw.get("games")
+            games: dict[str, dict[str, Any]] = {}
+            if isinstance(raw_games, dict):
+                for gid, prof in raw_games.items():
+                    if gid in GAMES and isinstance(prof, dict):
+                        clean = dict(_default_game_profile())
+                        for k in PER_GAME_FIELDS:
+                            if k in prof:
+                                clean[k] = prof[k]
+                        games[gid] = clean
+
+            # Legacy single-game config migration: top-level fields populate fallout4 profile
+            if active_game not in games:
+                legacy_prof = dict(_default_game_profile())
+                for k in PER_GAME_FIELDS:
+                    if k in raw:
+                        legacy_prof[k] = raw[k]
+                games[active_game] = legacy_prof
+
+            active_prof = games[active_game]
+            return AppConfig(
+                **active_prof,
+                nexus_api_key=str(raw.get("nexus_api_key") or ""),
+                nexus_user=dict(raw.get("nexus_user") or {})
+                if isinstance(raw.get("nexus_user"), dict)
+                else {},
+                port=int(raw.get("port") or 8476),
+                active_game=active_game,
+                games=games,
+            )
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
             return AppConfig()
 
     def get(self) -> AppConfig:
@@ -92,10 +210,23 @@ class ConfigManager:
 
     def save(self, cfg: AppConfig) -> AppConfig:
         with self._lock:
-            self._config = cfg
+            gid = get_game(cfg.active_game).id
+            games_copy = {
+                k: dict(v) for k, v in (cfg.games or {}).items() if k in GAMES and isinstance(v, dict)
+            }
+            games_copy[gid] = {k: getattr(cfg, k) for k in PER_GAME_FIELDS}
+            normalized = AppConfig(
+                **games_copy[gid],
+                nexus_api_key=cfg.nexus_api_key,
+                nexus_user=dict(cfg.nexus_user),
+                port=cfg.port,
+                active_game=gid,
+                games=games_copy,
+            )
+            self._config = normalized
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(asdict(cfg), indent=2), encoding="utf-8")
+            tmp.write_text(json.dumps(asdict(normalized), indent=2), encoding="utf-8")
             try:
                 os.chmod(tmp, 0o600)
             except OSError:
@@ -106,10 +237,49 @@ class ConfigManager:
     def update(self, **kwargs: Any) -> AppConfig:
         with self._lock:
             data = asdict(self._config)
+            target_game = data.get("active_game") or DEFAULT_GAME_ID
+            if "active_game" in kwargs and kwargs["active_game"]:
+                target_game = get_game(str(kwargs["active_game"])).id
+                data["active_game"] = target_game
+            games_map = dict(data.get("games") or {})
+            prof = dict(_default_game_profile())
+            if isinstance(games_map.get(target_game), dict):
+                prof.update(games_map[target_game])
             for k, v in kwargs.items():
-                if k in AppConfig.__dataclass_fields__:
+                if k in PER_GAME_FIELDS:
+                    prof[k] = v
                     data[k] = v
+                elif k in GLOBAL_FIELDS:
+                    data[k] = v
+            games_map[target_game] = prof
+            data["games"] = games_map
             return self.save(AppConfig(**data))
+
+    def set_active_game(self, game_id: str) -> AppConfig:
+        """Switch the active Bethesda game, persisting current profile and hydrating the target."""
+        with self._lock:
+            gid = get_game(game_id).id
+            cur = self._config
+            games_map = {
+                k: dict(v) for k, v in (cur.games or {}).items() if k in GAMES and isinstance(v, dict)
+            }
+            # Persist current active game's fields before switching
+            games_map[cur.active_game] = {k: getattr(cur, k) for k in PER_GAME_FIELDS}
+            target_prof = dict(_default_game_profile())
+            if gid in games_map:
+                for k in PER_GAME_FIELDS:
+                    if k in games_map[gid]:
+                        target_prof[k] = games_map[gid][k]
+            games_map[gid] = target_prof
+            new_cfg = AppConfig(
+                **target_prof,
+                nexus_api_key=cur.nexus_api_key,
+                nexus_user=dict(cur.nexus_user),
+                port=cur.port,
+                active_game=gid,
+                games=games_map,
+            )
+            return self.save(new_cfg)
 
 
 SCHEMA_SQL = """
@@ -189,8 +359,9 @@ CREATE TABLE IF NOT EXISTS file_overrides (
 class StateStore:
     """Thread-safe SQLite repository for installed mods, files, deployments, plugins, and downloads."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
-        self.db_path = db_path or get_app_paths()["db_file"]
+    def __init__(self, db_path: Path | None = None, *, game_id: str = DEFAULT_GAME_ID) -> None:
+        self.game_id = get_game(game_id).id
+        self.db_path = db_path or get_game_paths(self.game_id)["db_file"]
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._init_db()

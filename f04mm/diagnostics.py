@@ -17,13 +17,14 @@ from typing import Any
 
 from .config import AppConfig, ConfigManager, StateStore
 from .f4se import get_f4se_status
+from .games import get_game
 from .paths import (
     detect_game_content,
     detect_game_version,
     discover_proton_prefix,
     find_case_insensitive,
-    is_valid_fallout4_dir,
-    resolve_fallout4_paths,
+    is_valid_game_dir,
+    resolve_game_paths,
 )
 from .plugins import write_plugins_files
 
@@ -485,12 +486,17 @@ def _register_nxm_handler_fallback(launcher_script: Path | None = None) -> dict[
 
 
 def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
-    """Run all 9 Linux Fallout 4 modding health checks and return structured report."""
+    """Run all 9 Linux modding health checks for the active Bethesda game."""
     del store  # Reserved for future state-based checks and consistent signature
-    paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
+    spec = get_game(config.active_game)
+    paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
     checks: list[dict[str, Any]] = []
 
     game_info: dict[str, Any] = {
+        "game_id": spec.id,
+        "game_name": spec.display_name,
+        "short_name": spec.short_name,
+        "se_name": spec.se_name,
         "version": "unknown",
         "edition": "Unknown",
         "f4se_installed": False,
@@ -498,12 +504,13 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
         "steam_shim_active": False,
         "dlcs": [],
         "dlc_count": 0,
-        "dlc_total": 6,
+        "dlc_total": len(spec.official_dlcs),
         "has_all_dlcs": False,
         "next_gen_cc": [],
         "next_gen_cc_count": 0,
-        "next_gen_cc_total": 9,
+        "next_gen_cc_total": len(spec.bundled_cc_plugins),
         "has_next_gen_cc": False,
+        "bundled_cc_label": spec.bundled_cc_label,
         "total_cc_count": 0,
     }
 
@@ -512,24 +519,24 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
         checks.append(
             {
                 "id": "install_dir",
-                "title": "Fallout 4 Installation",
+                "title": f"{spec.display_name} Installation",
                 "status": "error",
-                "message": "Fallout 4 installation path is not configured.",
-                "details": "Set the Fallout 4 install directory in Settings or run auto-discovery.",
+                "message": f"{spec.display_name} installation path is not configured.",
+                "details": f"Set the {spec.display_name} install directory in Settings or run auto-discovery.",
                 "fixable": False,
             }
         )
-    elif paths is not None and is_valid_fallout4_dir(paths.install_dir):
-        ver = detect_game_version(paths.game_exe)
+    elif paths is not None and is_valid_game_dir(paths.install_dir, spec.id):
+        ver = detect_game_version(paths.game_exe, game_id=spec.id)
         game_info["version"] = ver["version"]
         game_info["edition"] = ver["edition"]
-        game_info.update(detect_game_content(paths.data_dir))
+        game_info.update(detect_game_content(paths.data_dir, game_id=spec.id))
         checks.append(
             {
                 "id": "install_dir",
-                "title": "Fallout 4 Installation",
+                "title": f"{spec.display_name} Installation",
                 "status": "ok",
-                "message": f"Found Fallout 4 ({ver['edition']}, v{ver['version']}).",
+                "message": f"Found {spec.display_name} ({ver['edition']}, v{ver['version']}).",
                 "details": str(paths.install_dir),
                 "fixable": False,
             }
@@ -538,9 +545,9 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
         checks.append(
             {
                 "id": "install_dir",
-                "title": "Fallout 4 Installation",
+                "title": f"{spec.display_name} Installation",
                 "status": "error",
-                "message": "Fallout4.exe or Data/ directory is missing at the configured path.",
+                "message": f"{spec.exe_name} or Data/ directory is missing at the configured path.",
                 "details": config.install_path,
                 "fixable": False,
             }
@@ -549,9 +556,12 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
     # 2. proton_prefix
     pfx = paths.proton_prefix if paths else None
     pfx_exists = pfx is not None and (pfx / "drive_c").is_dir()
+    primary_app_id = spec.steam_app_ids[0] if spec.steam_app_ids else ""
 
     if not pfx_exists:
-        discovered = discover_proton_prefix(paths.install_dir if paths else None)
+        discovered = discover_proton_prefix(
+            paths.install_dir if paths else None, game_id=spec.id
+        )
         if discovered is not None:
             checks.append(
                 {
@@ -571,7 +581,7 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                     "status": "error",
                     "message": "Proton/Wine prefix (drive_c) not found.",
                     "details": (
-                        "Launch Fallout 4 once via Steam/Proton to initialize compatdata/377160, "
+                        f"Launch {spec.display_name} once via Steam/Proton to initialize compatdata/{primary_app_id}, "
                         "or specify your prefix path in Settings."
                     ),
                     "fixable": False,
@@ -594,9 +604,9 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
         else:
             missing: list[str] = []
             if not docs_ok:
-                missing.append("Documents/My Games/Fallout4")
+                missing.append(f"Documents/My Games/{spec.documents_subdir}")
             if not appdata_ok:
-                missing.append("AppData/Local/Fallout4")
+                missing.append(f"AppData/Local/{spec.appdata_subdir}")
             checks.append(
                 {
                     "id": "proton_prefix",
@@ -608,61 +618,94 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                 }
             )
 
-    # 3. custom_ini
-    if paths is None or paths.custom_ini is None or not pfx_exists:
+    # 3. custom_ini (Archive Invalidation)
+    inv_target_path = (
+        (paths.base_ini if spec.archive_invalidation_target == "base_ini" else paths.custom_ini)
+        if paths
+        else None
+    )
+    inv_ini_label = (
+        spec.base_ini_name if spec.archive_invalidation_target == "base_ini" else spec.custom_ini_name
+    ) or "Custom INI"
+
+    if spec.archive_invalidation_target == "none" or not spec.archive_invalidation_ini:
         checks.append(
             {
                 "id": "custom_ini",
-                "title": "Fallout4Custom.ini (Archive Invalidation)",
+                "title": f"{inv_ini_label} (Loose Files)",
+                "status": "ok",
+                "message": f"{spec.display_name} natively loads loose files in Data/ without archive invalidation INI edits.",
+                "details": str(inv_target_path or ""),
+                "fixable": False,
+            }
+        )
+    elif paths is None or inv_target_path is None or not pfx_exists:
+        checks.append(
+            {
+                "id": "custom_ini",
+                "title": f"{inv_ini_label} (Archive Invalidation)",
                 "status": "error",
-                "message": "Cannot check Fallout4Custom.ini without a valid Proton prefix.",
+                "message": f"Cannot check {inv_ini_label} without a valid Proton prefix.",
                 "details": "",
                 "fixable": False,
             }
         )
     else:
-        custom_vals = read_ini_values(paths.custom_ini)
-        archive = custom_vals.get("archive", {})
-        inv_ok = archive.get("binvalidateolderfiles") == "1"
-        dirs_ok = ("sresourcedatadirsfinal" in archive) and (
-            archive["sresourcedatadirsfinal"] == ""
-        )
-        if inv_ok and dirs_ok:
+        ini_vals = read_ini_values(inv_target_path)
+        missing_kv: list[str] = []
+        for sec_name, kv_map in spec.archive_invalidation_ini.items():
+            sec_vals = ini_vals.get(sec_name.lower(), {})
+            for k, expected in kv_map.items():
+                k_low = k.lower()
+                if expected == "":
+                    if k_low not in sec_vals or sec_vals[k_low] != "":
+                        missing_kv.append(f"{k}= (empty)")
+                else:
+                    if sec_vals.get(k_low) != expected:
+                        missing_kv.append(f"{k}={expected}")
+        if not missing_kv:
             checks.append(
                 {
                     "id": "custom_ini",
-                    "title": "Fallout4Custom.ini (Archive Invalidation)",
+                    "title": f"{inv_ini_label} (Archive Invalidation)",
                     "status": "ok",
-                    "message": "Loose file loading is enabled (bInvalidateOlderFiles=1, sResourceDataDirsFinal=).",
-                    "details": str(paths.custom_ini),
+                    "message": f"Loose file loading is enabled in {inv_ini_label}.",
+                    "details": str(inv_target_path),
                     "fixable": False,
                 }
             )
         else:
-            issues: list[str] = []
-            if not inv_ok:
-                issues.append("bInvalidateOlderFiles=1")
-            if not dirs_ok:
-                issues.append("sResourceDataDirsFinal= (empty)")
             checks.append(
                 {
                     "id": "custom_ini",
-                    "title": "Fallout4Custom.ini (Archive Invalidation)",
+                    "title": f"{inv_ini_label} (Archive Invalidation)",
                     "status": "error",
-                    "message": f"Missing required [Archive] setting(s): {', '.join(issues)}.",
-                    "details": str(paths.custom_ini),
+                    "message": f"Missing required [Archive] setting(s): {', '.join(missing_kv)}.",
+                    "details": str(inv_target_path),
                     "fixable": True,
                 }
             )
 
-    # 4. prefs_ini
-    if paths is None or paths.prefs_ini is None or not pfx_exists:
+    # 4. prefs_ini (Launcher File Selection)
+    prefs_label = spec.prefs_ini_name or "Prefs INI"
+    if not spec.launcher_file_selection_required:
         checks.append(
             {
                 "id": "prefs_ini",
-                "title": "Fallout4Prefs.ini (File Selection)",
+                "title": f"{prefs_label} (File Selection)",
+                "status": "ok",
+                "message": f"bEnableFileSelection is not required for {spec.display_name}.",
+                "details": str(paths.prefs_ini) if (paths and paths.prefs_ini) else "",
+                "fixable": False,
+            }
+        )
+    elif paths is None or paths.prefs_ini is None or not pfx_exists:
+        checks.append(
+            {
+                "id": "prefs_ini",
+                "title": f"{prefs_label} (File Selection)",
                 "status": "error",
-                "message": "Cannot check Fallout4Prefs.ini without a valid Proton prefix.",
+                "message": f"Cannot check {prefs_label} without a valid Proton prefix.",
                 "details": "",
                 "fixable": False,
             }
@@ -674,7 +717,7 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
             checks.append(
                 {
                     "id": "prefs_ini",
-                    "title": "Fallout4Prefs.ini (File Selection)",
+                    "title": f"{prefs_label} (File Selection)",
                     "status": "ok",
                     "message": "[Launcher] bEnableFileSelection=1 is set.",
                     "details": str(paths.prefs_ini),
@@ -685,22 +728,23 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
             checks.append(
                 {
                     "id": "prefs_ini",
-                    "title": "Fallout4Prefs.ini (File Selection)",
+                    "title": f"{prefs_label} (File Selection)",
                     "status": "warn",
-                    "message": "Missing [Launcher] bEnableFileSelection=1 in Fallout4Prefs.ini.",
+                    "message": f"Missing [Launcher] bEnableFileSelection=1 in {prefs_label}.",
                     "details": str(paths.prefs_ini),
                     "fixable": True,
                 }
             )
 
     # 5. plugins_txt
+    ptxt_label = spec.plugins_txt_name or "plugins.txt"
     if paths is None or paths.plugins_txt is None or not pfx_exists:
         checks.append(
             {
                 "id": "plugins_txt",
-                "title": "plugins.txt (Load Order File)",
+                "title": f"{ptxt_label} (Load Order File)",
                 "status": "error",
-                "message": "Cannot check plugins.txt without a valid Proton prefix.",
+                "message": f"Cannot check {ptxt_label} without a valid Proton prefix.",
                 "details": "",
                 "fixable": False,
             }
@@ -714,9 +758,9 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
         checks.append(
             {
                 "id": "plugins_txt",
-                "title": "plugins.txt (Load Order File)",
+                "title": f"{ptxt_label} (Load Order File)",
                 "status": "ok",
-                "message": f"plugins.txt exists and is {lock_state}.",
+                "message": f"{ptxt_label} exists and is {lock_state}.",
                 "details": str(paths.plugins_txt),
                 "fixable": False,
             }
@@ -725,9 +769,9 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
         checks.append(
             {
                 "id": "plugins_txt",
-                "title": "plugins.txt (Load Order File)",
+                "title": f"{ptxt_label} (Load Order File)",
                 "status": "warn",
-                "message": "plugins.txt does not exist yet in AppData/Local/Fallout4.",
+                "message": f"{ptxt_label} does not exist yet in AppData/Local/{spec.appdata_subdir}.",
                 "details": str(paths.plugins_txt),
                 "fixable": True,
             }
@@ -831,11 +875,12 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
             }
         )
 
-    # 8. f4se
+    # 8. f4se / Script Extender
     f4se_status = get_f4se_status(config)
     game_info["f4se_installed"] = bool(f4se_status.get("installed"))
     game_info["f4se_version"] = str(f4se_status.get("f4se_version") or "")
     game_info["steam_shim_active"] = bool(f4se_status.get("steam_shim_active"))
+    se_title = f"{spec.se_full_name} ({spec.se_name})" if spec.se_name else "Script Extender"
 
     if f4se_status["installed"] and f4se_status["runtime_mismatch"]:
         dll_names = ", ".join(d["filename"] for d in f4se_status.get("dlls", []))
@@ -844,16 +889,27 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
         checks.append(
             {
                 "id": "f4se",
-                "title": "Fallout 4 Script Extender (F4SE)",
+                "title": se_title,
                 "status": "warn",
                 "message": (
-                    f"F4SE runtime mismatch: installed DLL ({dll_names}, targeting v{dll_runtimes}) "
-                    f"does not match Fallout4.exe v{game_ver}."
+                    f"{spec.se_name} runtime mismatch: installed DLL ({dll_names}, targeting v{dll_runtimes}) "
+                    f"does not match {spec.exe_name} v{game_ver}."
                 ),
                 "details": (
-                    "Install the F4SE release matching your Fallout4.exe version from the F4SE panel "
-                    "above in Setup & Health, or F4SE-dependent plugins will fail to load."
+                    f"Install the {spec.se_name} release matching your {spec.exe_name} version from the {spec.se_name} panel "
+                    f"above in Setup & Health, or {spec.se_name}-dependent plugins will fail to load."
                 ),
+                "fixable": False,
+            }
+        )
+    elif f4se_status["installed"] and f4se_status.get("fo3_anniversary_warning"):
+        checks.append(
+            {
+                "id": "f4se",
+                "title": se_title,
+                "status": "warn",
+                "message": "FOSE is installed, but Fallout 3 Steam v1.7.0.4 requires the Fallout Anniversary Patcher (Nexus #24913).",
+                "details": str(f4se_status.get("loader_path") or ""),
                 "fixable": False,
             }
         )
@@ -861,19 +917,22 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
         ver_label = f" v{f4se_status['f4se_version']}" if f4se_status.get("f4se_version") else ""
         dll_names = ", ".join(d["filename"] for d in f4se_status.get("dlls", []))
         scripts_note = (
-            "scripts installed" if f4se_status.get("scripts_installed") else "Data/Scripts missing"
+            ("scripts installed" if f4se_status.get("scripts_installed") else "Data/Scripts missing")
+            if f4se_status.get("scripts_required")
+            else "ready"
         )
-        launch_note = (
-            "Steam Play shim active"
-            if f4se_status.get("steam_shim_active")
-            else "Steam Launch Options or Steam Play shim needed to launch via F4SE"
-        )
+        if not spec.se_supports_launcher_shim:
+            launch_note = f"use Steam Launch Options to run {spec.se_loader_exe}"
+        elif f4se_status.get("steam_shim_active"):
+            launch_note = "Steam Play shim active"
+        else:
+            launch_note = f"Steam Launch Options or Steam Play shim needed to launch via {spec.se_name}"
         checks.append(
             {
                 "id": "f4se",
-                "title": "Fallout 4 Script Extender (F4SE)",
+                "title": se_title,
                 "status": "ok",
-                "message": f"F4SE{ver_label} is installed ({dll_names}; {scripts_note}; {launch_note}).",
+                "message": f"{spec.se_name}{ver_label} is installed ({dll_names}; {scripts_note}; {launch_note}).",
                 "details": str(
                     f4se_status.get("loader_path")
                     or (paths.f4se_exe if paths and paths.f4se_exe else "")
@@ -885,15 +944,15 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
         checks.append(
             {
                 "id": "f4se",
-                "title": "Fallout 4 Script Extender (F4SE)",
+                "title": se_title,
                 "status": "info",
                 "message": (
-                    "F4SE is not installed (optional, required by F4SE-dependent mods). "
-                    "You can install it directly from the F4SE panel above in Setup & Health."
+                    f"{spec.se_name} is not installed (optional, required by {spec.se_name}-dependent mods). "
+                    f"You can install it directly from the {spec.se_name} panel above in Setup & Health."
                 ),
                 "details": (
-                    "Use the F4SE panel above in Setup & Health to download an official release "
-                    "matching your Fallout 4 version or upload a local F4SE archive."
+                    f"Use the {spec.se_name} panel above in Setup & Health to download an official release "
+                    f"matching your {spec.display_name} version or upload a local {spec.se_name} archive."
                 ),
                 "fixable": False,
             }
@@ -1005,22 +1064,24 @@ def _apply_single_fix(
     store: StateStore,
     launcher_script: Path | None = None,
 ) -> tuple[AppConfig, dict[str, Any]]:
+    spec = get_game(config.active_game)
+
     if check_id == "proton_prefix":
-        paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
+        paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
         if (
             paths is None
             or paths.proton_prefix is None
             or not (paths.proton_prefix / "drive_c").is_dir()
         ):
             install_dir = Path(config.install_path).expanduser() if config.install_path else None
-            discovered = discover_proton_prefix(install_dir)
+            discovered = discover_proton_prefix(install_dir, game_id=spec.id)
             if discovered is None:
                 return config, {
                     "fixed": False,
                     "error": "No valid Proton prefix (drive_c) could be discovered.",
                 }
             config = config_mgr.update(proton_prefix=str(discovered))
-            paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
+            paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
 
         if paths is None or paths.documents_dir is None or paths.appdata_dir is None:
             return config, {
@@ -1040,17 +1101,23 @@ def _apply_single_fix(
         }
 
     if check_id == "custom_ini":
-        paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
-        if paths is None or paths.custom_ini is None:
-            return config, {"fixed": False, "error": "Proton prefix is not configured."}
-        res = patch_ini_file(
-            paths.custom_ini,
-            {"Archive": {"bInvalidateOlderFiles": "1", "sResourceDataDirsFinal": ""}},
+        if spec.archive_invalidation_target == "none" or not spec.archive_invalidation_ini:
+            return config, {"fixed": True, "changed": False}
+        paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
+        target_ini = (
+            (paths.base_ini if spec.archive_invalidation_target == "base_ini" else paths.custom_ini)
+            if paths
+            else None
         )
+        if target_ini is None:
+            return config, {"fixed": False, "error": "Proton prefix is not configured."}
+        res = patch_ini_file(target_ini, spec.archive_invalidation_ini)
         return config, {"fixed": True, **res}
 
     if check_id == "prefs_ini":
-        paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
+        if not spec.launcher_file_selection_required:
+            return config, {"fixed": True, "changed": False}
+        paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
         if paths is None or paths.prefs_ini is None:
             return config, {"fixed": False, "error": "Proton prefix is not configured."}
         res = patch_ini_file(
@@ -1064,7 +1131,7 @@ def _apply_single_fix(
         return config, {"fixed": bool(res.get("written")), **res}
 
     if check_id == "case_collisions":
-        paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
+        paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
         if paths is None or not paths.data_dir.is_dir():
             return config, {"fixed": False, "error": "Game Data directory not found."}
         res = fix_case_collisions(paths.data_dir)
@@ -1276,8 +1343,9 @@ def _parse_int_ini(val: str | None, default: int) -> int:
 
 
 def get_display_settings(config: AppConfig) -> dict[str, Any]:
-    """Read current [Display] settings from Fallout4Prefs.ini plus detected monitor resolution."""
-    paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
+    """Read current [Display] settings from the active game's Prefs INI plus detected monitor resolution."""
+    spec = get_game(config.active_game)
+    paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
     prefs_ini = paths.prefs_ini if paths is not None else None
     prefs_exists = bool(prefs_ini and prefs_ini.is_file())
     detected = detect_monitor_resolution()
@@ -1302,6 +1370,9 @@ def get_display_settings(config: AppConfig) -> dict[str, Any]:
     vsync = _parse_int_ini(disp.get("ipresentinterval"), 1) != 0
 
     return {
+        "game_id": spec.id,
+        "game_name": spec.display_name,
+        "prefs_ini_name": spec.prefs_ini_name,
         "configured": prefs_ini is not None,
         "prefs_ini_path": str(prefs_ini) if prefs_ini is not None else "",
         "prefs_ini_exists": prefs_exists,
@@ -1328,7 +1399,8 @@ def save_display_settings(
     location_y: int = 0,
     vsync: bool | None = None,
 ) -> dict[str, Any]:
-    """Safely update [Display] settings in Fallout4Prefs.ini with a timestamped backup."""
+    """Safely update [Display] settings in the active game's Prefs INI with a timestamped backup."""
+    spec = get_game(config.active_game)
     try:
         w = int(width)
         h = int(height)
@@ -1344,10 +1416,10 @@ def save_display_settings(
     if mode_clean not in VALID_DISPLAY_MODES:
         raise ValueError(f"Display mode must be one of: {', '.join(VALID_DISPLAY_MODES)}.")
 
-    paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
+    paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
     if paths is None or paths.prefs_ini is None:
         raise ValueError(
-            "Fallout 4 Proton prefix is not resolved yet. Save your Install Directory and Proton Prefix first."
+            f"{spec.display_name} Proton prefix is not resolved yet. Save your Install Directory and Proton Prefix first."
         )
 
     paths.prefs_ini.parent.mkdir(parents=True, exist_ok=True)

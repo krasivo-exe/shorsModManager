@@ -10,6 +10,14 @@ from pathlib import Path
 from typing import Iterable
 
 from . import STEAM_APP_ID
+from .games import (
+    DEFAULT_GAME_ID,
+    GAMES,
+    GameSpec,
+    detect_edition,
+    get_game,
+    list_games,
+)
 
 
 def get_config_dir() -> Path:
@@ -67,6 +75,44 @@ def get_app_paths() -> dict[str, Path]:
     for key in ("downloads_dir", "staging_dir", "backups_dir", "thumbnails_dir"):
         paths[key].mkdir(parents=True, exist_ok=True)
     return paths
+
+
+def get_game_paths(game_id: str = DEFAULT_GAME_ID) -> dict[str, Path]:
+    """Return isolated storage paths for a specific game.
+
+    Fallout 4 retains the original top-level XDG paths for 100% backward compatibility.
+    Other Bethesda games are isolated under ``<data_dir>/games/<game_id>/`` and
+    ``<cache_dir>/games/<game_id>/``.
+    """
+    spec = get_game(game_id)
+    base = get_app_paths()
+    if spec.id == DEFAULT_GAME_ID:
+        return {
+            "db_file": base["db_file"],
+            "downloads_dir": base["downloads_dir"],
+            "staging_dir": base["staging_dir"],
+            "backups_dir": base["backups_dir"],
+            "cache_dir": base["cache_dir"],
+            "se_manifest": base["backups_dir"] / "f4se_manifest.json",
+            "loot_masterlist": base["cache_dir"] / "loot_masterlist.yaml",
+            "loot_masterlist_meta": base["cache_dir"] / "loot_masterlist_meta.json",
+        }
+
+    game_data = base["data_dir"] / "games" / spec.id
+    game_cache = base["cache_dir"] / "games" / spec.id
+    gpaths = {
+        "db_file": game_data / "state.db",
+        "downloads_dir": game_data / "downloads",
+        "staging_dir": game_data / "staging",
+        "backups_dir": game_data / "backups",
+        "cache_dir": game_cache,
+        "se_manifest": game_data / "backups" / "se_manifest.json",
+        "loot_masterlist": game_cache / "loot_masterlist.yaml",
+        "loot_masterlist_meta": game_cache / "loot_masterlist_meta.json",
+    }
+    for key in ("downloads_dir", "staging_dir", "backups_dir", "cache_dir"):
+        gpaths[key].mkdir(parents=True, exist_ok=True)
+    return gpaths
 
 
 def find_case_insensitive(parent: Path, name: str) -> Path | None:
@@ -170,12 +216,28 @@ def discover_steam_libraries(extra_roots: Iterable[Path] = ()) -> list[Path]:
     return libraries
 
 
-def is_valid_fallout4_dir(path: Path) -> bool:
+def is_valid_game_dir(path: Path, game_id: str = DEFAULT_GAME_ID) -> bool:
+    """Return True if `path` contains the target game's executable and Data/ directory."""
     if not path.is_dir():
         return False
-    exe = find_case_insensitive(path, "Fallout4.exe")
-    data = find_case_insensitive(path, "Data")
+    spec = get_game(game_id)
+    exe = find_case_insensitive(path, spec.exe_name)
+    data = find_case_insensitive(path, spec.data_dir_name)
     return exe is not None and exe.is_file() and data is not None and data.is_dir()
+
+
+def detect_game_in_dir(path: Path) -> GameSpec | None:
+    """Identify which supported Bethesda game lives in `path`, if any."""
+    if not path.is_dir():
+        return None
+    for spec in list_games():
+        if is_valid_game_dir(path, spec.id):
+            return spec
+    return None
+
+
+def is_valid_fallout4_dir(path: Path) -> bool:
+    return is_valid_game_dir(path, DEFAULT_GAME_ID)
 
 
 def normalize_prefix_path(path: Path) -> Path:
@@ -209,21 +271,29 @@ def detect_prefix_user_dir(prefix_dir: Path) -> Path:
     return users_dir / "steamuser"
 
 
-def discover_proton_prefix(game_dir: Path | None = None, libraries: Iterable[Path] = ()) -> Path | None:
-    """Find the Proton compatdata/377160/pfx prefix matching Fallout 4."""
+def discover_proton_prefix(
+    game_dir: Path | None = None,
+    libraries: Iterable[Path] = (),
+    game_id: str = DEFAULT_GAME_ID,
+) -> Path | None:
+    """Find the Proton compatdata/<AppID>/pfx prefix matching the specified game."""
+    spec = get_game(game_id)
+    app_ids = spec.steam_app_ids or (STEAM_APP_ID,)
     candidates: list[Path] = []
     if game_dir is not None:
-        # Usually <Library>/steamapps/common/Fallout 4 -> <Library>/steamapps/compatdata/377160/pfx
+        # Usually <Library>/steamapps/common/<Game> -> <Library>/steamapps/compatdata/<AppID>/pfx
         for parent in game_dir.parents:
             if parent.name.lower() == "steamapps":
-                candidates.append(parent / "compatdata" / STEAM_APP_ID / "pfx")
-                candidates.append(parent / "compatdata" / STEAM_APP_ID)
+                for aid in app_ids:
+                    candidates.append(parent / "compatdata" / aid / "pfx")
+                    candidates.append(parent / "compatdata" / aid)
                 break
 
     libs = list(libraries) if libraries else discover_steam_libraries()
     for lib in libs:
-        candidates.append(lib / "steamapps" / "compatdata" / STEAM_APP_ID / "pfx")
-        candidates.append(lib / "steamapps" / "compatdata" / STEAM_APP_ID)
+        for aid in app_ids:
+            candidates.append(lib / "steamapps" / "compatdata" / aid / "pfx")
+            candidates.append(lib / "steamapps" / "compatdata" / aid)
 
     for c in candidates:
         norm = normalize_prefix_path(c)
@@ -238,10 +308,12 @@ class DiscoveredInstall:
     proton_prefix: str
     source: str
     version: str
+    game_id: str = DEFAULT_GAME_ID
 
 
-def detect_game_version(game_exe: Path) -> dict[str, str]:
-    """Read PE FileVersion from Fallout4.exe (pure Python, no external tools)."""
+def detect_game_version(game_exe: Path, game_id: str = DEFAULT_GAME_ID) -> dict[str, str]:
+    """Read PE FileVersion from a Bethesda game executable (pure Python, no external tools)."""
+    spec = get_game(game_id)
     info = {"version": "unknown", "edition": "Unknown"}
     if not game_exe.is_file():
         return info
@@ -264,42 +336,30 @@ def detect_game_version(game_exe: Path) -> dict[str, str]:
             rev = ls & 0xFFFF
             ver = f"{major}.{minor}.{build}.{rev}"
             info["version"] = ver
-            if (major, minor) >= (1, 11):
-                info["edition"] = f"Next-Gen / Anniversary ({major}.{minor}.{build})"
-            elif (major, minor) == (1, 10):
-                if build >= 980:
-                    info["edition"] = "Next-Gen Update (1.10.980+)"
-                elif build == 163:
-                    info["edition"] = "Pre-Next-Gen (1.10.163)"
-                else:
-                    info["edition"] = f"Fallout 4 ({ver})"
-            else:
-                info["edition"] = f"Fallout 4 ({ver})"
+            info["edition"] = detect_edition(spec, ver)
             return info
         except struct.error:
             pass
     return info
 
 
-def discover_fallout4_installs() -> list[DiscoveredInstall]:
-    """Scan Steam libraries and common Linux game directories for Fallout 4."""
+def discover_game_installs(game_id: str = DEFAULT_GAME_ID) -> list[DiscoveredInstall]:
+    """Scan Steam libraries and common Linux game directories for the specified Bethesda game."""
+    spec = get_game(game_id)
     libraries = discover_steam_libraries()
     candidates: list[tuple[Path, str]] = []
     for lib in libraries:
-        candidates.append((lib / "steamapps" / "common" / "Fallout 4", "Steam"))
+        for folder in spec.steam_folder_names:
+            candidates.append((lib / "steamapps" / "common" / folder, "Steam"))
 
     home = Path.home()
-    for extra, src in (
-        (home / "Games" / "Fallout 4", "Games Folder"),
-        (home / "Games" / "Heroic" / "Fallout 4", "Heroic"),
-        (home / "Games" / "gog" / "fallout-4", "GOG / Lutris"),
-    ):
-        candidates.append((extra, src))
+    for rel_dir, src in spec.extra_install_dirs:
+        candidates.append((home / rel_dir, src))
 
     seen: set[Path] = set()
     found: list[DiscoveredInstall] = []
     for path, src in candidates:
-        if not is_valid_fallout4_dir(path):
+        if not is_valid_game_dir(path, spec.id):
             continue
         try:
             rp = path.resolve()
@@ -308,22 +368,33 @@ def discover_fallout4_installs() -> list[DiscoveredInstall]:
         if rp in seen:
             continue
         seen.add(rp)
-        pfx = discover_proton_prefix(rp, libraries)
-        exe = find_case_insensitive(rp, "Fallout4.exe")
-        ver_info = detect_game_version(exe) if exe else {"version": "unknown"}
+        pfx = discover_proton_prefix(rp, libraries, game_id=spec.id)
+        exe = find_case_insensitive(rp, spec.exe_name)
+        ver_info = detect_game_version(exe, game_id=spec.id) if exe else {"version": "unknown"}
         found.append(
             DiscoveredInstall(
                 install_path=str(rp),
                 proton_prefix=str(pfx) if pfx else "",
                 source=src,
                 version=ver_info.get("version", "unknown"),
+                game_id=spec.id,
             )
         )
     return found
 
 
+def discover_all_games() -> dict[str, list[DiscoveredInstall]]:
+    """Scan for installed copies of every supported Bethesda game."""
+    return {spec.id: discover_game_installs(spec.id) for spec in list_games()}
+
+
+def discover_fallout4_installs() -> list[DiscoveredInstall]:
+    """Scan Steam libraries and common Linux game directories for Fallout 4."""
+    return discover_game_installs(DEFAULT_GAME_ID)
+
+
 @dataclass
-class Fallout4Paths:
+class GamePaths:
     install_dir: Path
     game_exe: Path
     data_dir: Path
@@ -337,79 +408,98 @@ class Fallout4Paths:
     base_ini: Path | None
     plugins_txt: Path | None
     loadorder_txt: Path | None
+    game_id: str = DEFAULT_GAME_ID
+
+    @property
+    def se_exe(self) -> Path | None:
+        return self.f4se_exe
 
 
-def resolve_fallout4_paths(install_path: str, proton_prefix: str = "") -> Fallout4Paths | None:
+# Backward-compatible alias
+Fallout4Paths = GamePaths
+
+
+def resolve_game_paths(
+    install_path: str,
+    proton_prefix: str = "",
+    game_id: str = DEFAULT_GAME_ID,
+) -> GamePaths | None:
     if not install_path:
         return None
+    spec = get_game(game_id)
     root = Path(install_path).expanduser()
-    game_exe = find_case_insensitive(root, "Fallout4.exe") or (root / "Fallout4.exe")
-    data_dir = find_case_insensitive(root, "Data") or (root / "Data")
-    f4se = find_case_insensitive(root, "f4se_loader.exe")
+    game_exe = find_case_insensitive(root, spec.exe_name) or (root / spec.exe_name)
+    data_dir = find_case_insensitive(root, spec.data_dir_name) or (root / spec.data_dir_name)
+    se = find_case_insensitive(root, spec.se_loader_exe) if spec.se_loader_exe else None
 
     pfx: Path | None = None
     if proton_prefix:
         pfx = normalize_prefix_path(Path(proton_prefix).expanduser())
     else:
-        pfx = discover_proton_prefix(root)
+        pfx = discover_proton_prefix(root, game_id=spec.id)
 
     user_dir = detect_prefix_user_dir(pfx) if pfx else None
     documents_dir = (
-        resolve_ci_subpath(user_dir, "Documents", "My Games", "Fallout4") if user_dir else None
+        resolve_ci_subpath(user_dir, "Documents", "My Games", spec.documents_subdir) if user_dir else None
     )
     appdata_dir = (
-        resolve_ci_subpath(user_dir, "AppData", "Local", "Fallout4") if user_dir else None
+        resolve_ci_subpath(user_dir, "AppData", "Local", spec.appdata_subdir) if user_dir else None
     )
 
-    return Fallout4Paths(
+    custom_ini_name = spec.custom_ini_name or spec.base_ini_name
+    prefs_ini_name = spec.prefs_ini_name
+    base_ini_name = spec.base_ini_name
+    ptxt_name = spec.plugins_txt_name or "plugins.txt"
+
+    return GamePaths(
         install_dir=root,
         game_exe=game_exe,
         data_dir=data_dir,
-        f4se_exe=f4se if (f4se and f4se.is_file()) else None,
+        f4se_exe=se if (se and se.is_file()) else None,
         proton_prefix=pfx,
         user_dir=user_dir,
         documents_dir=documents_dir,
         appdata_dir=appdata_dir,
-        custom_ini=(find_case_insensitive(documents_dir, "Fallout4Custom.ini") or documents_dir / "Fallout4Custom.ini")
-        if documents_dir
-        else None,
-        prefs_ini=(find_case_insensitive(documents_dir, "Fallout4Prefs.ini") or documents_dir / "Fallout4Prefs.ini")
-        if documents_dir
-        else None,
-        base_ini=(find_case_insensitive(documents_dir, "Fallout4.ini") or documents_dir / "Fallout4.ini")
-        if documents_dir
-        else None,
-        plugins_txt=(find_case_insensitive(appdata_dir, "plugins.txt") or appdata_dir / "plugins.txt")
-        if appdata_dir
-        else None,
-        loadorder_txt=(find_case_insensitive(appdata_dir, "loadorder.txt") or appdata_dir / "loadorder.txt")
-        if appdata_dir
-        else None,
+        custom_ini=(
+            (find_case_insensitive(documents_dir, custom_ini_name) or documents_dir / custom_ini_name)
+            if (documents_dir and custom_ini_name)
+            else None
+        ),
+        prefs_ini=(
+            (find_case_insensitive(documents_dir, prefs_ini_name) or documents_dir / prefs_ini_name)
+            if (documents_dir and prefs_ini_name)
+            else None
+        ),
+        base_ini=(
+            (find_case_insensitive(documents_dir, base_ini_name) or documents_dir / base_ini_name)
+            if (documents_dir and base_ini_name)
+            else None
+        ),
+        plugins_txt=(
+            (find_case_insensitive(appdata_dir, ptxt_name) or appdata_dir / ptxt_name)
+            if appdata_dir
+            else None
+        ),
+        loadorder_txt=(
+            (find_case_insensitive(appdata_dir, "loadorder.txt") or appdata_dir / "loadorder.txt")
+            if appdata_dir
+            else None
+        ),
+        game_id=spec.id,
     )
-OFFICIAL_DLC_ESMS: tuple[str, ...] = (
-    "DLCRobot.esm",
-    "DLCworkshop01.esm",
-    "DLCCoast.esm",
-    "DLCworkshop02.esm",
-    "DLCworkshop03.esm",
-    "DLCNukaWorld.esm",
-)
-
-NEXT_GEN_CC_PLUGINS: tuple[str, ...] = (
-    "ccBGSFO4044-HellfirePowerArmor.esl",
-    "ccBGSFO4046-TesCan.esl",
-    "ccBGSFO4096-AS_Enclave.esl",
-    "ccBGSFO4110-WS_Enclave.esl",
-    "ccBGSFO4115-X02.esl",
-    "ccBGSFO4116-HeavyFlamer.esl",
-    "ccFSVFO4007-Halloween.esl",
-    "ccOTMFO4001-Remnants.esl",
-    "ccSBJFO4003-Grenade.esl",
-)
 
 
-def detect_game_content(data_dir: Path) -> dict[str, object]:
-    """Inspect Data/ for official DLCs and the Next-Gen Creation Club bundle."""
+def resolve_fallout4_paths(install_path: str, proton_prefix: str = "") -> GamePaths | None:
+    return resolve_game_paths(install_path, proton_prefix, game_id=DEFAULT_GAME_ID)
+
+
+OFFICIAL_DLC_ESMS: tuple[str, ...] = tuple(d.esm for d in GAMES["fallout4"].official_dlcs)
+NEXT_GEN_CC_PLUGINS: tuple[str, ...] = GAMES["fallout4"].bundled_cc_plugins
+
+
+def detect_game_content(data_dir: Path, game_id: str = DEFAULT_GAME_ID) -> dict[str, object]:
+    """Inspect Data/ for official DLCs and Creation Club / bundled plugins for the active game."""
+    spec = get_game(game_id)
     dlcs: list[str] = []
     next_gen_cc: list[str] = []
     total_cc_count = 0
@@ -424,31 +514,40 @@ def detect_game_content(data_dir: Path) -> dict[str, object]:
         except OSError:
             entries_lower = {}
 
-        for dlc in OFFICIAL_DLC_ESMS:
-            if dlc.lower() in entries_lower:
-                dlcs.append(entries_lower[dlc.lower()])
+        for dlc_spec in spec.official_dlcs:
+            if dlc_spec.esm.lower() in entries_lower:
+                dlcs.append(entries_lower[dlc_spec.esm.lower()])
 
-        for cc in NEXT_GEN_CC_PLUGINS:
+        for cc in spec.bundled_cc_plugins:
             if cc.lower() in entries_lower:
                 next_gen_cc.append(entries_lower[cc.lower()])
 
-        total_cc_count = sum(
-            1
-            for low in entries_lower
-            if low.startswith("cc") and low.endswith((".esl", ".esm", ".esp"))
-        )
+        if spec.creation_club_prefixes:
+            total_cc_count = sum(
+                1
+                for low in entries_lower
+                if any(low.startswith(pref) for pref in spec.creation_club_prefixes)
+                and low.endswith((".esl", ".esm", ".esp"))
+            )
 
     ng_low = {c.lower() for c in next_gen_cc}
-    has_next_gen_cc = len(next_gen_cc) >= 5 or "ccotmfo4001-remnants.esl" in ng_low
+    if spec.id == "fallout4":
+        has_next_gen_cc = len(next_gen_cc) >= 5 or "ccotmfo4001-remnants.esl" in ng_low
+    elif spec.bundled_cc_plugins:
+        has_next_gen_cc = len(next_gen_cc) >= max(1, len(spec.bundled_cc_plugins) // 2)
+    else:
+        has_next_gen_cc = False
 
+    dlc_total = len(spec.official_dlcs)
     return {
         "dlcs": dlcs,
         "dlc_count": len(dlcs),
-        "dlc_total": len(OFFICIAL_DLC_ESMS),
-        "has_all_dlcs": len(dlcs) == len(OFFICIAL_DLC_ESMS),
+        "dlc_total": dlc_total,
+        "has_all_dlcs": (len(dlcs) == dlc_total) if dlc_total > 0 else True,
         "next_gen_cc": next_gen_cc,
         "next_gen_cc_count": len(next_gen_cc),
-        "next_gen_cc_total": len(NEXT_GEN_CC_PLUGINS),
+        "next_gen_cc_total": len(spec.bundled_cc_plugins),
         "has_next_gen_cc": has_next_gen_cc,
+        "bundled_cc_label": spec.bundled_cc_label,
         "total_cc_count": total_cc_count,
     }

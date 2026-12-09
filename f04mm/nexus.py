@@ -73,7 +73,7 @@ class NexusAPIError(Exception):
         self.raw_body = raw_body
 
 
-def parse_nexus_input(text: str) -> dict[str, Any]:
+def parse_nexus_input(text: str, default_domain: str = GAME_DOMAIN) -> dict[str, Any]:
     """Parse an nxm:// URI, Nexus Mods web URL, or plain numeric mod ID.
 
     Returns a dictionary with keys:
@@ -98,7 +98,7 @@ def parse_nexus_input(text: str) -> dict[str, Any]:
             raise ValueError("Nexus mod ID must be a positive integer.")
         return {
             "type": "mod_id",
-            "domain": GAME_DOMAIN,
+            "domain": default_domain or GAME_DOMAIN,
             "mod_id": mod_id,
             "file_id": None,
             "key": None,
@@ -571,6 +571,8 @@ class DownloadManager:
             )
 
         cfg = self.config_mgr.get()
+        game_id = cfg.active_game
+        target_store = self.store
         downloads_dir = cfg.effective_downloads_dir()
         downloads_dir.mkdir(parents=True, exist_ok=True)
 
@@ -588,7 +590,7 @@ class DownloadManager:
         download_id = uuid.uuid4().hex[:12]
         cancel_event = threading.Event()
 
-        record = self.store.upsert_download(
+        record = target_store.upsert_download(
             {
                 "id": download_id,
                 "nexus_mod_id": mod_id,
@@ -612,11 +614,12 @@ class DownloadManager:
             }
 
         decorated = self._decorate_record(record, bytes_per_sec=0.0)
+        decorated["game_id"] = game_id
         self._emit("download_update", decorated)
 
         worker = threading.Thread(
             target=self._download_worker,
-            args=(download_id, uri, dest_path, cancel_event),
+            args=(download_id, uri, dest_path, cancel_event, target_store, game_id),
             name=f"vaultlink-dl-{download_id}",
             daemon=True,
         )
@@ -634,7 +637,10 @@ class DownloadManager:
         uri: str,
         dest_path: Path,
         cancel_event: threading.Event,
+        target_store: StateStore | None = None,
+        game_id: str = "",
     ) -> None:
+        store_ref = target_store or self.store
         part_path = dest_path.with_name(dest_path.name + ".part")
         bytes_downloaded = 0
         total_bytes = 0
@@ -650,15 +656,18 @@ class DownloadManager:
         ) -> None:
             if self._is_deleted(download_id):
                 return
-            current = self.store.get_download(download_id)
+            current = store_ref.get_download(download_id)
             if current is None:
                 return
             current["status"] = status
             current["bytes_downloaded"] = downloaded
             current["total_bytes"] = total
             current["error"] = error
-            saved = self.store.upsert_download(current)
-            self._emit("download_update", self._decorate_record(saved, bytes_per_sec=speed))
+            saved = store_ref.upsert_download(current)
+            payload = self._decorate_record(saved, bytes_per_sec=speed)
+            if game_id:
+                payload["game_id"] = game_id
+            self._emit("download_update", payload)
 
         try:
             dest_path.parent.mkdir(parents=True, exist_ok=True)

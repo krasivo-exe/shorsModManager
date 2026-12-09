@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VaultLink — Fallout 4 Mod Manager for Linux</title>
+  <title>VaultLink — Bethesda Mod Manager for Linux</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Ccircle cx='16' cy='16' r='11' fill='none' stroke='%2334d399' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='4.2' fill='none' stroke='%23f59e0b' stroke-width='2'/%3E%3Cpath d='M16 5v4M16 23v4M5 16h4M23 16h4' stroke='%2334d399' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -22,8 +22,23 @@
         </div>
         <div class="brand-text">
           <div class="brand-title">VAULTLINK</div>
-          <div class="brand-sub">FO4 Linux <span id="app-version" class="mono">v1.0.0</span></div>
+          <div class="brand-sub"><span id="brand-game-short">FO4</span> · Linux <span id="app-version" class="mono">v1.1.0</span></div>
         </div>
+      </div>
+
+      <!-- Active Bethesda Game Switcher -->
+      <div class="game-switcher" id="game-switcher">
+        <button class="game-switcher-btn" id="game-switcher-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Switch active Bethesda game">
+          <span class="game-status-dot" id="game-switcher-dot"></span>
+          <span class="game-switcher-info">
+            <span class="game-switcher-label">ACTIVE GAME</span>
+            <span class="game-switcher-name" id="game-switcher-name">Fallout 4</span>
+          </span>
+          <svg class="game-switcher-caret" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polyline points="6 9 12 15 18 9"/>
+          </svg>
+        </button>
+        <div class="game-switcher-menu hidden" id="game-switcher-menu" role="listbox" aria-label="Select Bethesda Game"></div>
       </div>
 
       <nav class="nav-list">
@@ -145,14 +160,14 @@
             <span id="pill-nexus-text">Connect Nexus</span>
           </button>
 
-          <button id="btn-launch-f4se-top" class="btn btn-secondary" type="button" disabled title="Install F4SE in Setup &amp; Health first">
+          <button id="btn-launch-f4se-top" class="btn btn-secondary" type="button" disabled title="Install Script Extender in Setup &amp; Health first">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
               <polygon points="6 4 20 12 6 20 6 4"/>
             </svg>
-            <span>Launch F4SE</span>
+            <span id="btn-launch-f4se-top-label">Launch F4SE</span>
           </button>
 
-          <button id="btn-top-deploy" class="btn btn-primary btn-deploy" type="button" title="Deploy enabled mods into Fallout 4 Data/">
+          <button id="btn-top-deploy" class="btn btn-primary btn-deploy" type="button" title="Deploy enabled mods into game Data/">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
               <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
             </svg>
@@ -170,8 +185,8 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>Fallout 4 Installation &amp; Proton Prefix</h2>
-                <p class="muted">Point VaultLink to your Steam/Heroic Fallout 4 folder and Proton compatdata prefix.</p>
+                <h2 id="setup-card-title">Fallout 4 Installation &amp; Proton Prefix</h2>
+                <p id="setup-card-subtitle" class="muted">Point VaultLink to your Steam/Heroic Fallout 4 folder and Proton compatdata prefix.</p>
               </div>
               <div class="btn-group">
                 <button id="btn-discover" class="btn btn-secondary" type="button">
@@ -187,10 +202,10 @@
 
             <div class="form-grid">
               <div class="form-field">
-                <label for="setup-install-path">Fallout 4 Install Directory</label>
+                <label id="label-setup-install-path" for="setup-install-path">Fallout 4 Install Directory</label>
                 <div class="input-with-btn">
                   <input id="setup-install-path" type="text" class="input mono" placeholder="/home/user/.local/share/Steam/steamapps/common/Fallout 4" />
-                  <button class="btn btn-secondary btn-browse" data-target="setup-install-path" data-mode="dir" data-title="Select Fallout 4 Install Directory" type="button">Browse</button>
+                  <button id="btn-browse-setup-install" class="btn btn-secondary btn-browse" data-target="setup-install-path" data-mode="dir" data-title="Select Fallout 4 Install Directory" type="button">Browse</button>
                 </div>
               </div>
 
@@ -214,17 +229,17 @@
             <div class="card-header">
               <div>
                 <div class="f4se-title-row">
-                  <h2>F4SE — Fallout 4 Script Extender</h2>
+                  <h2 id="se-card-title">F4SE — Fallout 4 Script Extender</h2>
                   <span id="f4se-status-badge" class="pill pill-muted">Checking...</span>
                 </div>
-                <p class="muted">Install F4SE into your Fallout 4 root directory and configure Steam Proton launching.</p>
+                <p id="se-card-subtitle" class="muted">Install F4SE into your Fallout 4 root directory and configure Steam Proton launching.</p>
               </div>
               <div class="btn-group">
-                <button id="btn-launch-f4se-card" class="btn btn-primary btn-sm hidden" type="button" title="Launch Fallout 4 via F4SE">
+                <button id="btn-launch-f4se-card" class="btn btn-primary btn-sm hidden" type="button" title="Launch via Script Extender">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
                     <polygon points="6 4 20 12 6 20 6 4"/>
                   </svg>
-                  Launch via F4SE
+                  <span id="btn-launch-f4se-card-label">Launch via F4SE</span>
                 </button>
                 <button id="btn-f4se-uninstall" class="btn btn-danger-outline btn-sm hidden" type="button">Uninstall F4SE</button>
               </div>
@@ -242,14 +257,14 @@
 
             <div class="f4se-summary-grid" id="f4se-status-summary">
               <div class="f4se-stat-box">
-                <span class="f4se-stat-label">Detected Fallout4.exe</span>
+                <span id="se-stat-exe-label" class="f4se-stat-label">Detected Fallout4.exe</span>
                 <div class="f4se-stat-value">
                   <span id="f4se-game-runtime" class="mono">--</span>
                   <span id="f4se-game-edition" class="pill pill-muted">Not Configured</span>
                 </div>
               </div>
               <div class="f4se-stat-box">
-                <span class="f4se-stat-label">Installed F4SE DLL(s)</span>
+                <span id="se-stat-dll-label" class="f4se-stat-label">Installed F4SE DLL(s)</span>
                 <div id="f4se-dlls-list" class="f4se-stat-value mono muted">None detected</div>
               </div>
               <div class="f4se-stat-box">
@@ -273,7 +288,7 @@
                     <polyline points="7 10 12 15 17 10"/>
                     <line x1="12" y1="15" x2="12" y2="3"/>
                   </svg>
-                  Auto-Install F4SE
+                  <span id="btn-f4se-install-official-label">Auto-Install F4SE</span>
                 </button>
               </div>
 
@@ -304,8 +319,8 @@
 
               <label class="toggle-item" id="f4se-steam-shim-row">
                 <div>
-                  <strong>Launch F4SE via Steam Play (Swap <code class="mono">Fallout4Launcher.exe</code>)</strong>
-                  <p class="muted small">Replaces <code class="mono">Fallout4Launcher.exe</code> with <code class="mono">f4se_loader.exe</code> so Steam's Play button launches F4SE directly. Your original <code class="mono">Fallout4Launcher.exe</code> is safely backed up as <code class="mono">.vaultlink.bak</code> and restored on toggle-off.</p>
+                  <strong id="se-shim-title">Launch F4SE via Steam Play (Swap <code class="mono">Fallout4Launcher.exe</code>)</strong>
+                  <p id="se-shim-desc" class="muted small">Replaces <code class="mono">Fallout4Launcher.exe</code> with <code class="mono">f4se_loader.exe</code> so Steam's Play button launches F4SE directly. Your original <code class="mono">Fallout4Launcher.exe</code> is safely backed up as <code class="mono">.vaultlink.bak</code> and restored on toggle-off.</p>
                 </div>
                 <span class="switch-row">
                   <input id="f4se-steam-shim-toggle" type="checkbox" class="switch-input" />
@@ -314,7 +329,7 @@
               </label>
 
               <div class="form-field">
-                <label for="f4se-launch-option-input">Alternative: Non-Destructive Steam Launch Option <span class="muted">(Steam → Fallout 4 → Properties → Launch Options)</span></label>
+                <label id="se-launch-opt-label" for="f4se-launch-option-input">Alternative: Non-Destructive Steam Launch Option <span class="muted">(Steam → Fallout 4 → Properties → Launch Options)</span></label>
                 <div class="input-with-btn">
                   <input id="f4se-launch-option-input" type="text" class="input mono" readonly value='eval $( echo "%command%" | sed "s/Fallout4Launcher.exe/f4se_loader.exe/" )' />
                   <button id="btn-f4se-copy-launch" class="btn btn-secondary btn-sm" type="button">Copy</button>
@@ -331,7 +346,7 @@
                   <h2>Display &amp; Resolution</h2>
                   <span id="display-current-badge" class="pill pill-muted mono">--</span>
                 </div>
-                <p class="muted">Configure Fallout 4 resolution and fullscreen/borderless mode directly in <code class="mono">Fallout4Prefs.ini</code> (fixes quarter-screen launches).</p>
+                <p id="display-card-subtitle" class="muted">Configure Fallout 4 resolution and fullscreen/borderless mode directly in <code class="mono">Fallout4Prefs.ini</code> (fixes quarter-screen launches).</p>
               </div>
               <div class="btn-group">
                 <button id="btn-display-use-native" class="btn btn-secondary btn-sm hidden" type="button" title="Fill in your Linux monitor's detected resolution">Use Monitor Native</button>
@@ -554,7 +569,7 @@
             <div class="card-header">
               <div>
                 <h2>Fetch Mod by URL, ID, or NXM Link</h2>
-                <p class="muted">Paste any Fallout 4 Nexus URL, numeric mod ID (e.g. <code class="mono">4598</code>), or an <code class="mono">nxm://</code> Mod Manager link.</p>
+                <p id="nexus-lookup-subtitle" class="muted">Paste any Fallout 4 Nexus URL, numeric mod ID (e.g. <code class="mono">4598</code>), or an <code class="mono">nxm://</code> Mod Manager link.</p>
               </div>
             </div>
             <form id="nexus-lookup-form" class="inline-form">
@@ -568,13 +583,13 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>Trending Fallout 4 Mods</h2>
+                <h2 id="nexus-trending-title">Trending Fallout 4 Mods</h2>
                 <p class="muted">Popular community picks from Nexus Mods — click any mod to view files and install.</p>
               </div>
               <button id="btn-nexus-trending" class="btn btn-secondary" type="button">Refresh Trending</button>
             </div>
             <div id="nexus-trending-grid" class="trending-grid">
-              <div class="empty-inline muted">Connect your Nexus Mods API key and click <strong>Refresh Trending</strong> to browse trending Fallout 4 mods.</div>
+              <div id="nexus-trending-empty" class="empty-inline muted">Connect your Nexus Mods API key and click <strong>Refresh Trending</strong> to browse trending mods.</div>
             </div>
           </div>
         </section>
@@ -640,7 +655,7 @@
             <div class="card-header">
               <div>
                 <h2>Plugin Load Order (<code class="mono">.esm</code> / <code class="mono">.esl</code> / <code class="mono">.esp</code>)</h2>
-                <p class="muted">Manage active plugins and write Fallout 4's <code class="mono">plugins.txt</code> and <code class="mono">loadorder.txt</code>.</p>
+                <p id="plugins-card-subtitle" class="muted">Manage active plugins and write <code class="mono">plugins.txt</code> and <code class="mono">loadorder.txt</code>.</p>
               </div>
               <div class="btn-group">
                 <button id="btn-plugins-loot-update" class="btn btn-secondary" type="button" title="Download latest community Fallout 4 LOOT masterlist">Update LOOT List</button>
@@ -655,7 +670,11 @@
                 <span class="muted">Full Plugins (ESM/ESP)</span>
                 <span id="plugin-full-count" class="mono stat-val">0 / 254</span>
               </div>
-              <div class="plugin-stat">
+              <div class="plugin-stat hidden" id="plugins-medium-stat">
+                <span class="muted">Medium Masters (FD)</span>
+                <span id="plugin-medium-count" class="mono stat-val">0 / 256</span>
+              </div>
+              <div class="plugin-stat" id="plugins-light-stat">
                 <span class="muted">Light Plugins (ESL / FE)</span>
                 <span id="plugin-light-count" class="mono stat-val">0</span>
               </div>
@@ -721,10 +740,10 @@
 
               <div class="form-stack">
                 <div class="form-field">
-                  <label for="cfg-install-path">Fallout 4 Install Path</label>
+                  <label id="label-cfg-install-path" for="cfg-install-path">Fallout 4 Install Path</label>
                   <div class="input-with-btn">
                     <input id="cfg-install-path" type="text" class="input mono" />
-                    <button class="btn btn-secondary btn-browse" data-target="cfg-install-path" data-mode="dir" data-title="Select Fallout 4 Install Path" type="button">Browse</button>
+                    <button id="btn-browse-cfg-install" class="btn btn-secondary btn-browse" data-target="cfg-install-path" data-mode="dir" data-title="Select Fallout 4 Install Path" type="button">Browse</button>
                   </div>
                 </div>
 
@@ -768,7 +787,7 @@
               <div class="card-header">
                 <div>
                   <h2>Deployment &amp; Linux Integration</h2>
-                  <p class="muted">Control how staged mod files are linked into Fallout 4's <code class="mono">Data/</code> directory.</p>
+                  <p id="settings-deploy-subtitle" class="muted">Control how staged mod files are linked into your active game's <code class="mono">Data/</code> directory.</p>
                 </div>
               </div>
 
@@ -787,7 +806,7 @@
                       <input type="radio" name="deploy_method" value="hardlink" />
                       <div>
                         <strong>Hardlink</strong>
-                        <p class="muted small">Zero extra disk space, requires staging and Fallout 4 on the same filesystem (falls back to symlink on EXDEV).</p>
+                        <p id="settings-hardlink-desc" class="muted small">Zero extra disk space, requires staging and game directory on the same filesystem (falls back to symlink on EXDEV).</p>
                       </div>
                     </label>
                     <label class="radio-card">
@@ -826,7 +845,7 @@
                   <label class="toggle-item">
                     <div>
                       <strong>Lock <code class="mono">plugins.txt</code> Read-Only</strong>
-                      <p class="muted small">Prevents Fallout 4 from wiping or disabling mod plugins when launched without Nexus/Creation Club sync.</p>
+                      <p id="settings-lock-plugins-desc" class="muted small">Prevents the game from wiping or disabling mod plugins when launched without Creation Club sync.</p>
                     </div>
                     <span class="switch-row">
                       <input id="cfg-lock-plugins" type="checkbox" class="switch-input" />

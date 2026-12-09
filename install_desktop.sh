@@ -28,15 +28,15 @@ fi
 cat > "$APP_DESKTOP" <<EOF
 [Desktop Entry]
 Type=Application
-Name=VaultLink — Fallout 4 Mod Manager
-GenericName=Fallout 4 Mod Manager
-Comment=Standalone Linux Fallout 4 mod manager for Steam and Proton
-Exec=$PYTHON_BIN "$LAUNCHER"
+Name=VaultLink — Bethesda Mod Manager
+GenericName=Bethesda Mod Manager
+Comment=Standalone Linux mod manager for Fallout 4, Skyrim SE/LE, Fallout NV, Fallout 3, and Starfield
+Exec="$PYTHON_BIN" "$LAUNCHER"
 Path=$SCRIPT_DIR
 Icon=$ICON_ENTRY
 Terminal=false
 Categories=Game;Utility;
-Keywords=Fallout;Fallout4;Mods;Nexus;FOMOD;Proton;
+Keywords=Fallout;Fallout4;NewVegas;Fallout3;Skyrim;Starfield;Mods;Nexus;FOMOD;Proton;
 StartupNotify=true
 StartupWMClass=vaultlink-f04mm
 EOF

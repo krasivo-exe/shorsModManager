@@ -1,4 +1,4 @@
-"""Fallout 4 plugin (.esm/.esl/.esp) inspection, load-order management, and plugins.txt writer."""
+"""Bethesda plugin (.esm/.esl/.esp) inspection, load-order management, and plugins.txt writer."""
 
 from __future__ import annotations
 
@@ -9,18 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from .config import AppConfig, StateStore
-from .paths import resolve_fallout4_paths
+from .games import DEFAULT_GAME_ID, GAMES, get_game
+from .paths import find_case_insensitive, resolve_game_paths
 
-OFFICIAL_MASTERS: list[str] = [
-    "Fallout4.esm",
-    "DLCRobot.esm",
-    "DLCworkshop01.esm",
-    "DLCCoast.esm",
-    "DLCworkshop02.esm",
-    "DLCworkshop03.esm",
-    "DLCNukaWorld.esm",
-]
-
+# Preserved for Fallout 4 backward compatibility
+OFFICIAL_MASTERS: list[str] = list(GAMES["fallout4"].official_masters)
 OFFICIAL_MASTERS_LOWER: dict[str, int] = {
     name.lower(): idx for idx, name in enumerate(OFFICIAL_MASTERS)
 }
@@ -29,19 +22,55 @@ PLUGIN_EXTENSIONS: set[str] = {".esm", ".esl", ".esp"}
 FULL_PLUGIN_LIMIT = 254
 TES4_HEADER_SIZE = 24
 MAX_TES4_PAYLOAD_READ = 4 * 1024 * 1024  # 4 MiB safety cap
+_TIMESTAMP_BASE_EPOCH = 1609459200  # 2021-01-01T00:00:00Z
 
 
-def inspect_plugin_header(path: Path) -> dict[str, Any]:
-    """Read TES4 binary header and MAST subrecords from a Fallout 4 plugin safely.
+def _official_masters_map(game_id: str = DEFAULT_GAME_ID) -> dict[str, int]:
+    spec = get_game(game_id)
+    return {name.lower(): idx for idx, name in enumerate(spec.official_masters)}
 
-    Returns safe defaults for truncated, empty, or mock stub files.
+
+def _read_ccc_plugins(install_dir: Path | None, game_id: str = DEFAULT_GAME_ID) -> set[str]:
+    """Read implicit Creation Club / official plugins from `<Game>.ccc` if present."""
+    spec = get_game(game_id)
+    if not install_dir or not spec.ccc_filename:
+        return set()
+    ccc_path = find_case_insensitive(install_dir, spec.ccc_filename)
+    if ccc_path is None or not ccc_path.is_file():
+        return set()
+    entries: set[str] = set()
+    try:
+        for raw_line in ccc_path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            line = raw_line.strip()
+            if line and not line.startswith("#"):
+                entries.add(line.lower())
+    except OSError:
+        pass
+    return entries
+
+
+def inspect_plugin_header(path: Path, game_id: str = DEFAULT_GAME_ID) -> dict[str, Any]:
+    """Read TES4 binary header and MAST subrecords from a Bethesda plugin safely.
+
+    Honors game-specific flag semantics:
+      - FO3 / FNV / Skyrim LE: 0x0001 Master only (no ESL/Medium).
+      - Fallout 4 / Skyrim SE: 0x0001 Master, 0x0200 Light (ESL / FE slot).
+      - Starfield: 0x0001 Master, 0x0100 Small/Light (FE), 0x0400 Medium (FD).
     """
+    spec = get_game(game_id)
+    official_map = _official_masters_map(spec.id)
     ext = path.suffix.lower()
     fname_lower = path.name.lower()
-    is_official = fname_lower in OFFICIAL_MASTERS_LOWER
-    is_cc = fname_lower.startswith("cc") and ext in PLUGIN_EXTENSIONS and not is_official
-    is_master = ext == ".esm"
-    is_light = ext == ".esl"
+    is_official = fname_lower in official_map
+    is_cc = (
+        bool(spec.creation_club_prefixes)
+        and any(fname_lower.startswith(pref) for pref in spec.creation_club_prefixes)
+        and ext in PLUGIN_EXTENSIONS
+        and not is_official
+    )
+    is_master = ext == ".esm" or (spec.supports_esl and ext == ".esl")
+    is_light = spec.supports_esl and ext == ".esl"
+    is_medium = False
     masters: list[str] = []
     size = 0
 
@@ -57,8 +86,13 @@ def inspect_plugin_header(path: Path) -> dict[str, Any]:
                 data_size, flags = struct.unpack_from("<II", header, 4)
                 if (flags & 0x00000001) != 0:
                     is_master = True
-                if (flags & 0x00000200) != 0:
+                if spec.supports_esl and spec.esl_flag and (flags & spec.esl_flag) != 0:
                     is_light = True
+                if spec.supports_medium_masters and spec.medium_flag and (flags & spec.medium_flag) != 0:
+                    is_medium = True
+                    # Medium and Light are mutually exclusive in Starfield; Medium takes FD slot
+                    if ext != ".esl":
+                        is_light = False
 
                 read_len = min(data_size, MAX_TES4_PAYLOAD_READ)
                 if read_len > 0:
@@ -102,6 +136,7 @@ def inspect_plugin_header(path: Path) -> dict[str, Any]:
         "extension": ext,
         "is_master": is_master,
         "is_light": is_light,
+        "is_medium": is_medium,
         "is_official": is_official,
         "is_cc": is_cc,
         "masters": masters,
@@ -109,8 +144,8 @@ def inspect_plugin_header(path: Path) -> dict[str, Any]:
     }
 
 
-def read_plugins_txt(path: Path | None) -> list[tuple[str, bool]]:
-    """Parse Fallout 4 plugins.txt into a list of (filename, enabled) tuples."""
+def read_plugins_txt(path: Path | None, *, uses_asterisk: bool = True) -> list[tuple[str, bool]]:
+    """Parse plugins.txt into a list of (filename, enabled) tuples."""
     if path is None or not path.is_file():
         return []
     try:
@@ -123,12 +158,17 @@ def read_plugins_txt(path: Path | None) -> list[tuple[str, bool]]:
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        if line.startswith("*"):
-            name = line[1:].strip()
+        if uses_asterisk:
+            if line.startswith("*"):
+                name = line[1:].strip()
+                if name:
+                    entries.append((name, True))
+            else:
+                entries.append((line, False))
+        else:
+            name = line[1:].strip() if line.startswith("*") else line
             if name:
                 entries.append((name, True))
-        else:
-            entries.append((line, False))
     return entries
 
 
@@ -175,22 +215,31 @@ def _ensure_writable(path: Path) -> None:
 
 def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any]:
     """Scan Data/ for plugins, merge ordering/enabled state, validate masters, and sync DB."""
-    paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
+    spec = get_game(config.active_game)
+    official_map = _official_masters_map(spec.id)
+    paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
     plugins_txt_str = str(paths.plugins_txt) if (paths and paths.plugins_txt) else ""
 
     if paths is None or not paths.data_dir.is_dir():
         return {
             "plugins": [],
             "full_plugin_count": 0,
+            "medium_plugin_count": 0,
             "light_plugin_count": 0,
-            "limit": FULL_PLUGIN_LIMIT,
-            "warnings": ["Game Data directory not configured or missing."],
+            "limit": spec.max_full_plugins,
+            "supports_esl": spec.supports_esl,
+            "supports_medium_masters": spec.supports_medium_masters,
+            "load_order_mode": spec.load_order_mode,
+            "warnings": [f"{spec.display_name} Data directory not configured or missing."],
             "plugins_txt_path": plugins_txt_str,
             "locked": False,
         }
 
+    ccc_set = _read_ccc_plugins(paths.install_dir, spec.id)
+
     # 1. Discover plugin files directly inside Data/
     discovered: dict[str, dict[str, Any]] = {}
+    plugin_mtimes: dict[str, float] = {}
     try:
         for entry in sorted(paths.data_dir.iterdir(), key=lambda p: p.name.lower()):
             if not entry.is_file():
@@ -199,7 +248,11 @@ def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any
                 continue
             key = entry.name.lower()
             if key not in discovered:
-                discovered[key] = inspect_plugin_header(entry)
+                discovered[key] = inspect_plugin_header(entry, game_id=spec.id)
+                try:
+                    plugin_mtimes[key] = entry.stat().st_mtime
+                except OSError:
+                    plugin_mtimes[key] = 0.0
     except OSError:
         pass
 
@@ -220,7 +273,9 @@ def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any
 
     # 3. Merge ordering and enabled flags from DB, loadorder.txt, and plugins.txt
     stored_rows = store.list_plugin_order()
-    plugins_txt_entries = read_plugins_txt(paths.plugins_txt)
+    plugins_txt_entries = read_plugins_txt(
+        paths.plugins_txt, uses_asterisk=spec.plugins_txt_uses_asterisk
+    )
     loadorder_entries = read_loadorder_txt(paths.loadorder_txt)
 
     stored_enabled: dict[str, bool] = {}
@@ -241,6 +296,13 @@ def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any
             rank_map[k] = next_rank
             next_rank += 1
 
+    if spec.load_order_mode == "timestamp" and not stored_rows and not loadorder_entries:
+        # For FO3/FNV initial scan, respect existing file mtime order on disk
+        for k, _ in sorted(plugin_mtimes.items(), key=lambda kv: (kv[1], kv[0])):
+            if k not in rank_map:
+                rank_map[k] = next_rank
+                next_rank += 1
+
     for fname, is_en in plugins_txt_entries:
         k = fname.lower()
         ptxt_enabled[k] = is_en
@@ -250,15 +312,15 @@ def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any
 
     # 4. Enforce Bethesda load-order tiers:
     #    0: Official masters in canonical order
-    #    1: Creation Club (cc*)
+    #    1: Creation Club / implicit .ccc plugins
     #    2: Other master-flagged plugins
     #    3: Remaining plugins
     def sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, str]:
         k, info = item
         if info["is_official"]:
-            return (0, OFFICIAL_MASTERS_LOWER[k], k)
+            return (0, official_map[k], k)
         rank = rank_map.get(k, next_rank)
-        if info["is_cc"]:
+        if info["is_cc"] or k in ccc_set:
             return (1, rank, k)
         if info["is_master"]:
             return (2, rank, k)
@@ -271,15 +333,19 @@ def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any
     warnings: list[str] = []
     seen_enabled_lower: set[str] = set()
     full_plugin_count = 0
+    medium_plugin_count = 0
     light_plugin_count = 0
 
     for idx, (key, info) in enumerate(ordered_items):
-        if info["is_official"]:
+        if info["is_official"] or key in ccc_set:
             enabled = True
         elif key in stored_enabled:
             enabled = stored_enabled[key]
         elif key in ptxt_enabled:
             enabled = ptxt_enabled[key]
+        elif not spec.plugins_txt_uses_asterisk and ptxt_enabled:
+            # In plain plugins.txt formats (FO3/FNV/Skyrim LE), absent entries are disabled if file exists
+            enabled = False
         else:
             enabled = True
 
@@ -293,7 +359,10 @@ def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any
                 if master.lower() not in seen_enabled_lower:
                     missing_masters.append(master)
 
-            if info["is_light"] and not info["is_official"]:
+            if spec.supports_medium_masters and info.get("is_medium") and not info["is_official"]:
+                load_slot = f"FD {medium_plugin_count:02X}"
+                medium_plugin_count += 1
+            elif spec.supports_esl and info["is_light"] and not info["is_official"]:
                 load_slot = f"FE {light_plugin_count:03X}"
                 light_plugin_count += 1
             else:
@@ -321,11 +390,17 @@ def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any
             }
         )
 
-    if full_plugin_count > FULL_PLUGIN_LIMIT:
+    if full_plugin_count > spec.max_full_plugins:
         warnings.insert(
             0,
             f"Full plugin limit exceeded: {full_plugin_count} active full plugins "
-            f"(maximum is {FULL_PLUGIN_LIMIT}).",
+            f"(maximum is {spec.max_full_plugins}).",
+        )
+    elif spec.soft_plugin_warning_limit and full_plugin_count >= spec.soft_plugin_warning_limit:
+        warnings.insert(
+            0,
+            f"{spec.display_name} has {full_plugin_count} active plugins; exceeding ~{spec.soft_plugin_warning_limit} "
+            "can cause instability unless Mod Limit Fix is installed.",
         )
 
     store.save_plugin_order(plugins_out)
@@ -333,12 +408,34 @@ def scan_and_sync_plugins(config: AppConfig, store: StateStore) -> dict[str, Any
     return {
         "plugins": plugins_out,
         "full_plugin_count": full_plugin_count,
+        "medium_plugin_count": medium_plugin_count,
         "light_plugin_count": light_plugin_count,
-        "limit": FULL_PLUGIN_LIMIT,
+        "limit": spec.max_full_plugins,
+        "supports_esl": spec.supports_esl,
+        "supports_medium_masters": spec.supports_medium_masters,
+        "load_order_mode": spec.load_order_mode,
         "warnings": warnings,
         "plugins_txt_path": plugins_txt_str,
         "locked": _is_file_readonly(paths.plugins_txt),
     }
+
+
+def _apply_timestamp_load_order(data_dir: Path, ordered_filenames: list[str]) -> int:
+    """Apply ascending mtimes (+60s steps) to plugin files in Data/ for FO3/FNV."""
+    touched = 0
+    if not data_dir.is_dir():
+        return 0
+    for idx, fname in enumerate(ordered_filenames):
+        target = find_case_insensitive(data_dir, fname)
+        if target is None or not target.exists():
+            continue
+        ts = _TIMESTAMP_BASE_EPOCH + (idx * 60)
+        try:
+            os.utime(target, (ts, ts))
+            touched += 1
+        except OSError:
+            pass
+    return touched
 
 
 def write_plugins_files(
@@ -346,7 +443,11 @@ def write_plugins_files(
     store: StateStore,
     plugins: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Write Fallout 4 plugins.txt and loadorder.txt inside the Proton AppData folder."""
+    """Write plugins.txt and loadorder.txt (and mtimes for FO3/FNV) in the Proton AppData folder."""
+    spec = get_game(config.active_game)
+    official_map = _official_masters_map(spec.id)
+    implicit_only_lower = {m.lower() for m in spec.implicit_masters_only}
+
     if plugins is not None:
         store.save_plugin_order(plugins)
         plugin_list = list(plugins)
@@ -354,7 +455,7 @@ def write_plugins_files(
         synced = scan_and_sync_plugins(config, store)
         plugin_list = synced["plugins"]
 
-    paths = resolve_fallout4_paths(config.install_path, config.proton_prefix)
+    paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
     if (
         paths is None
         or paths.appdata_dir is None
@@ -370,26 +471,42 @@ def write_plugins_files(
             "locked": False,
         }
 
+    ccc_set = _read_ccc_plugins(paths.install_dir, spec.id)
+
     paths.appdata_dir.mkdir(parents=True, exist_ok=True)
     _ensure_writable(paths.plugins_txt)
     _ensure_writable(paths.loadorder_txt)
 
     plugins_lines: list[str] = [
-        "# Automatically generated by VaultLink Fallout 4 Mod Manager"
+        f"# Automatically generated by VaultLink ({spec.display_name})"
     ]
     loadorder_lines: list[str] = []
     active_count = 0
 
     for entry in plugin_list:
-        fname = str(entry["filename"]).strip()
+        fname = str(entry["filename"]).replace("\r", "").replace("\n", "").strip()
         if not fname:
             continue
         loadorder_lines.append(fname)
-        is_official = bool(entry.get("is_official", fname.lower() in OFFICIAL_MASTERS_LOWER))
+        low = fname.lower()
+        is_official = bool(entry.get("is_official", low in official_map))
         enabled = bool(entry.get("enabled", True))
-        if not is_official and enabled:
+
+        if not enabled:
+            continue
+
+        # Determine whether this plugin should be omitted (implicitly loaded by the engine)
+        if not spec.plugins_txt_includes_official:
+            if is_official or low in ccc_set:
+                continue
+        elif implicit_only_lower and low in implicit_only_lower:
+            continue
+
+        if spec.plugins_txt_uses_asterisk:
             plugins_lines.append(f"*{fname}")
-            active_count += 1
+        else:
+            plugins_lines.append(fname)
+        active_count += 1
 
     plugins_payload = ("\r\n".join(plugins_lines) + "\r\n").encode("utf-8")
     loadorder_payload = (
@@ -399,12 +516,20 @@ def write_plugins_files(
     paths.plugins_txt.write_bytes(plugins_payload)
     paths.loadorder_txt.write_bytes(loadorder_payload)
 
-    if config.lock_plugins_txt:
-        os.chmod(paths.plugins_txt, 0o444)
-        locked = True
-    else:
-        os.chmod(paths.plugins_txt, 0o644)
-        locked = False
+    timestamps_applied = 0
+    if spec.load_order_mode == "timestamp" and paths.data_dir.is_dir():
+        timestamps_applied = _apply_timestamp_load_order(paths.data_dir, loadorder_lines)
+
+    locked = False
+    try:
+        if config.lock_plugins_txt:
+            os.chmod(paths.plugins_txt, 0o444)
+            locked = True
+        else:
+            os.chmod(paths.plugins_txt, 0o644)
+            locked = False
+    except OSError:
+        locked = _is_file_readonly(paths.plugins_txt)
 
     return {
         "written": True,
@@ -412,4 +537,5 @@ def write_plugins_files(
         "loadorder_txt": str(paths.loadorder_txt),
         "active_count": active_count,
         "locked": locked,
+        "timestamps_applied": timestamps_applied,
     }

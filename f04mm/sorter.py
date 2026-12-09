@@ -12,16 +12,12 @@ from typing import Any
 
 from . import APP_NAME, APP_VERSION
 from .config import utc_now
-from .paths import get_app_paths
-from .plugins import OFFICIAL_MASTERS
+from .games import DEFAULT_GAME_ID, GAMES, get_game
+from .paths import get_game_paths
 
-LOOT_MASTERLIST_URLS: tuple[str, ...] = (
-    "https://raw.githubusercontent.com/loot/fallout4/v0.26/masterlist.yaml",
-    "https://raw.githubusercontent.com/loot/fallout4/v0.21/masterlist.yaml",
-    "https://raw.githubusercontent.com/loot/fallout4/main/masterlist.yaml",
-)
+LOOT_MASTERLIST_URLS: tuple[str, ...] = GAMES["fallout4"].loot_masterlist_urls
 
-# Built-in Fallout 4 ordering heuristics (used offline or alongside LOOT masterlist)
+# Built-in Bethesda ordering heuristics (used offline or alongside LOOT masterlist)
 # Lower bucket number = loads earlier inside its Bethesda tier (default bucket = 500)
 BUILTIN_EARLY_PATTERNS: list[tuple[re.Pattern[str], int, str]] = [
     (re.compile(r"^unofficial fallout 4 patch\.esp$", re.I), 10, "Unofficial Patch (early)"),
@@ -30,24 +26,89 @@ BUILTIN_EARLY_PATTERNS: list[tuple[re.Pattern[str], int, str]] = [
 ]
 
 BUILTIN_LATE_PATTERNS: list[tuple[re.Pattern[str], int, str]] = [
-    (re.compile(r"(?:patch|compat|compatibility|fix)\.es[pl]$", re.I), 750, "Compatibility Patch"),
+    (re.compile(r"(?:patch|compat|compatibility|fix)\.es[plm]$", re.I), 750, "Compatibility Patch"),
     (re.compile(r"^(?:prp|previs|bostonfpsfix|fo4fi_fps_fix)", re.I), 860, "Previsibines / Optimization (late)"),
-    (re.compile(r"(?:lighting|interiors|elx|ultralight|darker nights).*\.es[pl]$", re.I), 820, "Lighting / Atmosphere (late)"),
+    (re.compile(r"(?:lighting|interiors|elx|ultralight|darker nights).*\.es[plm]$", re.I), 820, "Lighting / Atmosphere (late)"),
     (re.compile(r"^(?:scrap everything|scrapeverything|springcleaning)", re.I), 900, "Scrap Overhaul (very late)"),
     (re.compile(r"^(?:bashed patch|smashed patch|merged patch|synthesis|zpatch)", re.I), 980, "Merged / Dynamic Patch (bottom)"),
 ]
+
+BUILTIN_HEURISTICS_BY_GAME: dict[
+    str,
+    tuple[list[tuple[re.Pattern[str], int, str]], list[tuple[re.Pattern[str], int, str]]],
+] = {
+    "fallout4": (BUILTIN_EARLY_PATTERNS, BUILTIN_LATE_PATTERNS),
+    "skyrimse": (
+        [
+            (re.compile(r"^unofficial skyrim special edition patch\.esp$", re.I), 10, "USSEP (early)"),
+            (re.compile(r"^(?:skyui|racemenu|addresslibrary|jcontainers|mcmhelper|papyrusutil|lanterns of skyrim|campfire)", re.I), 40, "Framework / UI"),
+            (re.compile(r"^(?:smim|obsidian weathers|cathedral weathers|vivid weathers|realisticwater)", re.I), 120, "Major Overhaul"),
+        ],
+        [
+            (re.compile(r"(?:patch|compat|compatibility|fix)\.es[plm]$", re.I), 750, "Compatibility Patch"),
+            (re.compile(r"(?:elfx|lux|lighting|interiors).*\.es[plm]$", re.I), 820, "Lighting (late)"),
+            (re.compile(r"^(?:alternate start|live another life|realm of lorkhan)", re.I), 880, "Alternate Start (late)"),
+            (re.compile(r"^(?:dyndolod|occlusion|bashed patch|smashed patch|synthesis|zpatch)", re.I), 980, "LOD / Merged Patch (bottom)"),
+        ],
+    ),
+    "skyrim": (
+        [
+            (re.compile(r"^unofficial skyrim (?:legendary edition )?patch\.esp$", re.I), 10, "USLEEP (early)"),
+            (re.compile(r"^(?:skyui|racemenu|jcontainers|campfire|frostfall)", re.I), 40, "Framework / UI"),
+        ],
+        [
+            (re.compile(r"(?:patch|compat|compatibility|fix)\.es[pl]$", re.I), 750, "Compatibility Patch"),
+            (re.compile(r"(?:elfx|lighting|interiors).*\.es[pl]$", re.I), 820, "Lighting (late)"),
+            (re.compile(r"^(?:alternate start|live another life)", re.I), 880, "Alternate Start (late)"),
+            (re.compile(r"^(?:dyndolod|bashed patch|merged patch|asisp)", re.I), 980, "Merged Patch (bottom)"),
+        ],
+    ),
+    "newvegas": (
+        [
+            (re.compile(r"^(?:yukichigai unofficial patch|yup|unofficial patch nvse)", re.I), 10, "YUP / Unofficial Patch (early)"),
+            (re.compile(r"^(?:jip|johnnyguitar|uio|the mod configuration menu|mcm|wmim|project nevada|nevada skies)", re.I), 40, "Framework / Core"),
+        ],
+        [
+            (re.compile(r"(?:patch|compat|compatibility|fix)\.es[pl]$", re.I), 750, "Compatibility Patch"),
+            (re.compile(r"(?:weather|lighting|nevada skies|desert natural|dnweathers|altitude)", re.I), 850, "Weather / Lighting (late)"),
+            (re.compile(r"^(?:fnvlodgen|bashed patch|merged patch|fomm)", re.I), 980, "Merged Patch (bottom)"),
+        ],
+    ),
+    "fallout3": (
+        [
+            (re.compile(r"^(?:unofficial fallout 3 patch|updated unofficial fallout 3 patch)", re.I), 10, "Unofficial FO3 Patch (early)"),
+            (re.compile(r"^(?:craft|calibr|fo3 wanderers edition|fwe|mart'?s mutant mod|mmm)", re.I), 40, "Framework / Core"),
+        ],
+        [
+            (re.compile(r"(?:patch|compat|compatibility|fix)\.es[pl]$", re.I), 750, "Compatibility Patch"),
+            (re.compile(r"(?:fellout|lighting|weather|interiors)", re.I), 850, "Weather / Lighting (late)"),
+            (re.compile(r"^(?:bashed patch|merged patch|blackened|paradox)", re.I), 980, "Merged Patch (bottom)"),
+        ],
+    ),
+    "starfield": (
+        [
+            (re.compile(r"^(?:starfieldcommunitypatch|unofficial starfield patch)", re.I), 10, "Community Patch (early)"),
+            (re.compile(r"^(?:sfse|starui|addresslibrary|framework)", re.I), 40, "Framework / Core"),
+        ],
+        [
+            (re.compile(r"(?:patch|compat|compatibility|fix)\.es[plm]$", re.I), 750, "Compatibility Patch"),
+            (re.compile(r"(?:lighting|lut|weather|interiors)", re.I), 840, "Lighting (late)"),
+            (re.compile(r"^(?:bashed patch|merged patch|synthesis)", re.I), 980, "Merged Patch (bottom)"),
+        ],
+    ),
+}
 
 
 class SorterError(Exception):
     """Raised when LOOT masterlist download or plugin sorting fails."""
 
 
-def _masterlist_path() -> Path:
-    return get_app_paths()["cache_dir"] / "loot_masterlist.yaml"
+def _masterlist_path(game_id: str = DEFAULT_GAME_ID) -> Path:
+    return get_game_paths(game_id)["loot_masterlist"]
 
 
-def _masterlist_meta_path() -> Path:
-    return get_app_paths()["cache_dir"] / "loot_masterlist_meta.json"
+def _masterlist_meta_path(game_id: str = DEFAULT_GAME_ID) -> Path:
+    return get_game_paths(game_id)["loot_masterlist_meta"]
 
 
 def _unquote_yaml_scalar(raw: str) -> str:
@@ -277,13 +338,15 @@ def _compute_group_ranks(groups: dict[str, list[str]]) -> dict[str, int]:
     return ranks
 
 
-def get_masterlist_status() -> dict[str, Any]:
-    """Return status metadata for the locally cached LOOT Fallout 4 masterlist."""
-    mp = _masterlist_path()
-    meta_p = _masterlist_meta_path()
+def get_masterlist_status(game_id: str = DEFAULT_GAME_ID) -> dict[str, Any]:
+    """Return status metadata for the locally cached LOOT masterlist for `game_id`."""
+    spec = get_game(game_id)
+    mp = _masterlist_path(spec.id)
+    meta_p = _masterlist_meta_path(spec.id)
     if not mp.is_file():
         return {
             "cached": False,
+            "game_id": spec.id,
             "updated_at": "",
             "source_url": "",
             "group_count": 0,
@@ -298,6 +361,7 @@ def get_masterlist_status() -> dict[str, Any]:
             meta = {}
     return {
         "cached": True,
+        "game_id": spec.id,
         "updated_at": str(meta.get("updated_at", "")),
         "source_url": str(meta.get("source_url", "")),
         "group_count": int(meta.get("group_count", 0)),
@@ -306,13 +370,15 @@ def get_masterlist_status() -> dict[str, Any]:
     }
 
 
-def update_loot_masterlist(timeout: float = 25.0) -> dict[str, Any]:
-    """Download the latest LOOT Fallout 4 masterlist.yaml from GitHub and cache it locally."""
+def update_loot_masterlist(timeout: float = 25.0, game_id: str = DEFAULT_GAME_ID) -> dict[str, Any]:
+    """Download the latest LOOT masterlist.yaml from GitHub for `game_id` and cache it locally."""
+    spec = get_game(game_id)
+    urls = spec.loot_masterlist_urls or LOOT_MASTERLIST_URLS
     last_err = ""
     downloaded_text = ""
     used_url = ""
 
-    for url in LOOT_MASTERLIST_URLS:
+    for url in urls:
         req = urllib.request.Request(
             url,
             headers={"User-Agent": f"{APP_NAME}/{APP_VERSION} (Linux)", "Accept": "text/plain"},
@@ -329,25 +395,26 @@ def update_loot_masterlist(timeout: float = 25.0) -> dict[str, Any]:
             continue
 
     if not used_url or not downloaded_text:
-        raise SorterError(f"Failed to download LOOT Fallout 4 masterlist: {last_err}")
+        raise SorterError(f"Failed to download LOOT {spec.display_name} masterlist: {last_err}")
 
     parsed = parse_loot_masterlist(downloaded_text)
-    mp = _masterlist_path()
+    mp = _masterlist_path(spec.id)
     mp.parent.mkdir(parents=True, exist_ok=True)
     mp.write_text(downloaded_text, encoding="utf-8")
 
     meta = {
+        "game_id": spec.id,
         "updated_at": utc_now(),
         "source_url": used_url,
         "group_count": len(parsed["groups"]),
         "plugin_count": len(parsed["plugins"]) + len(parsed["regex_plugins"]),
     }
-    _masterlist_meta_path().write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    return get_masterlist_status()
+    _masterlist_meta_path(spec.id).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return get_masterlist_status(spec.id)
 
 
-def load_cached_loot_rules() -> dict[str, Any] | None:
-    mp = _masterlist_path()
+def load_cached_loot_rules(game_id: str = DEFAULT_GAME_ID) -> dict[str, Any] | None:
+    mp = _masterlist_path(game_id)
     if not mp.is_file():
         return None
     try:
@@ -390,24 +457,31 @@ def _lookup_loot_entry(filename: str, loot_rules: dict[str, Any] | None) -> dict
     return merged
 
 
-def _plugin_tier(p: dict[str, Any]) -> tuple[int, int]:
+def _plugin_tier(p: dict[str, Any], game_id: str = DEFAULT_GAME_ID) -> tuple[int, int]:
     """Return strict Bethesda engine tier: (tier_num, official_index)."""
+    spec = get_game(game_id)
     low = str(p.get("filename", "")).lower()
-    official_lower = [m.lower() for m in OFFICIAL_MASTERS]
+    official_lower = [m.lower() for m in spec.official_masters]
     if low in official_lower:
         return (0, official_lower.index(low))
-    if p.get("is_cc") or low.startswith("cc"):
+    if p.get("is_cc") or (
+        spec.creation_club_prefixes
+        and any(low.startswith(pref) for pref in spec.creation_club_prefixes)
+    ):
         return (1, 0)
     if p.get("is_master") or low.endswith(".esm"):
         return (2, 0)
     return (3, 0)
 
 
-def _builtin_bucket(filename: str) -> int:
-    for rx, bucket, _label in BUILTIN_EARLY_PATTERNS:
+def _builtin_bucket(filename: str, game_id: str = DEFAULT_GAME_ID) -> int:
+    early, late = BUILTIN_HEURISTICS_BY_GAME.get(
+        game_id, (BUILTIN_EARLY_PATTERNS, BUILTIN_LATE_PATTERNS)
+    )
+    for rx, bucket, _label in early:
         if rx.search(filename):
             return bucket
-    for rx, bucket, _label in BUILTIN_LATE_PATTERNS:
+    for rx, bucket, _label in late:
         if rx.search(filename):
             return bucket
     return 500
@@ -433,12 +507,14 @@ def _would_create_cycle(adj: dict[str, set[str]], src: str, dst: str) -> bool:
 def sort_plugins(
     plugins: list[dict[str, Any]],
     loot_rules: dict[str, Any] | None = None,
+    game_id: str = DEFAULT_GAME_ID,
 ) -> dict[str, Any]:
-    """Sort plugins using Bethesda tiers, binary TES4 MAST dependencies, LOOT rules, and FO4 heuristics.
+    """Sort plugins using Bethesda tiers, binary TES4 MAST dependencies, LOOT rules, and game heuristics.
 
     Guaranteed cycle-safe: hard TES4 master dependencies are always respected within
     and across tiers, and any conflicting soft rule is skipped rather than failing.
     """
+    spec = get_game(game_id)
     if not plugins:
         return {
             "plugins": [],
@@ -447,7 +523,7 @@ def sort_plugins(
             "incompatibilities": [],
             "missing_requirements": [],
             "messages": [],
-            "masterlist": get_masterlist_status(),
+            "masterlist": get_masterlist_status(spec.id),
         }
 
     orig_index: dict[str, int] = {str(p["filename"]).lower(): idx for idx, p in enumerate(plugins)}
@@ -460,7 +536,7 @@ def sort_plugins(
     tiers: dict[int, list[str]] = defaultdict(list)
     for p in plugins:
         low = str(p["filename"]).lower()
-        t_num, _ = _plugin_tier(p)
+        t_num, _ = _plugin_tier(p, spec.id)
         tiers[t_num].append(low)
 
     group_ranks: dict[str, int] = (loot_rules or {}).get("group_ranks", {})
@@ -518,7 +594,7 @@ def sort_plugins(
         nodes = tiers[tier_num]
         if tier_num == 0:
             # Canonical official Bethesda master order
-            official_lower = [m.lower() for m in OFFICIAL_MASTERS]
+            official_lower = [m.lower() for m in spec.official_masters]
             nodes_sorted = sorted(nodes, key=lambda n: official_lower.index(n))
             sorted_lows.extend(nodes_sorted)
             continue
@@ -563,7 +639,7 @@ def sort_plugins(
                 g_rank = group_ranks[entry["group"]]
             else:
                 g_rank = default_group_rank
-            bucket = _builtin_bucket(str(by_low[low]["filename"]))
+            bucket = _builtin_bucket(str(by_low[low]["filename"]), spec.id)
             return (g_rank, bucket, orig_index.get(low, 0))
 
         heap: list[tuple[tuple[int, int, int], str]] = []
@@ -607,5 +683,5 @@ def sort_plugins(
         "incompatibilities": incompatibilities,
         "missing_requirements": missing_requirements,
         "messages": messages,
-        "masterlist": get_masterlist_status(),
+        "masterlist": get_masterlist_status(spec.id),
     }

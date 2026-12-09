@@ -71,6 +71,13 @@ from .f4se import (
     uninstall_f4se,
 )
 from .fomod import FomodError, install_fomod, parse_fomod
+from .games import (
+    DEFAULT_GAME_ID,
+    game_spec_to_dict,
+    get_game,
+    get_game_by_nexus_domain,
+    list_games,
+)
 from .nexus import (
     DownloadManager,
     NexusAPIError,
@@ -79,10 +86,14 @@ from .nexus import (
     parse_nexus_input,
 )
 from .paths import (
+    detect_game_in_dir,
+    discover_all_games,
     discover_fallout4_installs,
+    discover_game_installs,
     discover_proton_prefix,
     get_app_paths,
     is_valid_fallout4_dir,
+    is_valid_game_dir,
     resolve_ci_subpath,
 )
 from .plugins import scan_and_sync_plugins, write_plugins_files
@@ -348,7 +359,15 @@ class VaultLinkApp:
         launcher_script: Path | None = None,
     ) -> None:
         self.config_mgr = config_mgr or ConfigManager()
-        self.store = store or StateStore()
+        initial_game = self.config_mgr.get().active_game or DEFAULT_GAME_ID
+        self._stores: dict[str, StateStore] = {}
+        if store is not None:
+            self._stores[initial_game] = store
+            self.store = store
+        else:
+            self.store = StateStore(game_id=initial_game)
+            self._stores[initial_game] = self.store
+        self._game_lock = threading.RLock()
         self.broker = EventBroker()
         self.download_manager = DownloadManager(
             self.config_mgr,
@@ -362,6 +381,114 @@ class VaultLinkApp:
             else (Path(__file__).resolve().parent.parent / "f04mm.py")
         )
         self.web_dir = Path(__file__).resolve().parent / "web"
+
+    @property
+    def active_game_id(self) -> str:
+        return self.config_mgr.get().active_game
+
+    @property
+    def active_game(self):
+        return get_game(self.active_game_id)
+
+    def get_store(self, game_id: str | None = None) -> StateStore:
+        gid = get_game(game_id or self.active_game_id).id
+        with self._game_lock:
+            st = self._stores.get(gid)
+            if st is None:
+                st = StateStore(game_id=gid)
+                self._stores[gid] = st
+            return st
+
+    def switch_game(self, game_id: str) -> dict[str, Any]:
+        """Switch the active Bethesda game, rebinding config, DB store, and notifying clients."""
+        spec = get_game(game_id)
+        with self._game_lock:
+            cfg = self.config_mgr.set_active_game(spec.id)
+            target_store = self.get_store(spec.id)
+            self.store = target_store
+            self.download_manager.store = target_store
+            self.sessions.cleanup_all()
+        self.broker.publish(
+            "game_changed",
+            {"game_id": spec.id, "game": game_spec_to_dict(spec)},
+        )
+        return self.build_status_payload()
+
+    def build_games_summary(self, *, discover: bool = False) -> list[dict[str, Any]]:
+        """Build summary metadata for all supported Bethesda games for the Game Switcher."""
+        cfg = self.config_mgr.get()
+        discovered_by_game = discover_all_games() if discover else {}
+        summaries: list[dict[str, Any]] = []
+        for spec in list_games():
+            gcfg = cfg.for_game(spec.id)
+            install_p = Path(gcfg.install_path).expanduser() if gcfg.install_path else None
+            valid_install = bool(install_p and is_valid_game_dir(install_p, spec.id))
+            mods_count = 0
+            enabled_count = 0
+            if spec.id in self._stores or valid_install or gcfg.install_path:
+                try:
+                    st = self.get_store(spec.id)
+                    mods = st.list_mods()
+                    mods_count = len(mods)
+                    enabled_count = sum(1 for m in mods if m.get("enabled"))
+                except Exception:
+                    pass
+            entry = {
+                **game_spec_to_dict(spec),
+                "active": spec.id == cfg.active_game,
+                "configured": bool(gcfg.install_path),
+                "valid_install": valid_install,
+                "install_path": gcfg.install_path,
+                "proton_prefix": gcfg.proton_prefix,
+                "mods_count": mods_count,
+                "enabled_mods_count": enabled_count,
+            }
+            if discover:
+                entry["discovered_installs"] = [
+                    asdict(item) for item in discovered_by_game.get(spec.id, [])
+                ]
+            summaries.append(entry)
+        return summaries
+
+    def build_status_payload(self) -> dict[str, Any]:
+        cfg = self.config_mgr.get()
+        spec = get_game(cfg.active_game)
+        mods = self.store.list_mods()
+        downloads = self.download_manager.list_downloads()
+        active_dl = sum(1 for d in downloads if d.get("status") in ("queued", "downloading"))
+        se_status = get_f4se_status(cfg)
+        return {
+            "app_name": APP_NAME,
+            "display_name": APP_DISPLAY_NAME,
+            "version": APP_VERSION,
+            "active_game": spec.id,
+            "game": game_spec_to_dict(spec),
+            "games": self.build_games_summary(discover=False),
+            "config": cfg.to_public_dict(),
+            "health": run_health_checks(cfg, self.store),
+            "f4se": se_status,
+            "script_extender": se_status,
+            "archive_tools": detect_archive_tools(),
+            "rate_limits": self.get_rate_limits(),
+            "mods_count": len(mods),
+            "enabled_mods_count": sum(1 for m in mods if m.get("enabled")),
+            "deployed_count": len(self.store.list_deployed_files()),
+            "needs_deploy": self.needs_deploy(),
+            "downloads_active": active_dl,
+        }
+
+    def handle_nxm_uri(self, uri: str) -> dict[str, Any]:
+        """Parse an nxm:// URI, auto-switch to its matching Bethesda game if supported, and download."""
+        parsed = parse_nexus_input(uri, default_domain=self.active_game.nexus_domain)
+        target_spec = get_game_by_nexus_domain(str(parsed.get("domain") or ""))
+        switched_game = False
+        if target_spec is not None and target_spec.id != self.active_game_id:
+            self.switch_game(target_spec.id)
+            switched_game = True
+        res = self.download_manager.handle_nxm_uri(uri)
+        res["game_id"] = self.active_game_id
+        res["switched_game"] = switched_game
+        return res
 
     def get_nexus_client(self) -> NexusClient:
         self.download_manager.client.api_key = self.config_mgr.get().nexus_api_key
@@ -485,6 +612,7 @@ class VaultLinkApp:
         except (TypeError, ValueError):
             nexus_file_id = None
 
+        spec = get_game(cfg.active_game)
         mod = self.store.create_mod(
             name=mod_name,
             staging_path=str(staging_dir),
@@ -493,7 +621,7 @@ class VaultLinkApp:
             summary=str(metadata.get("summary") or ""),
             nexus_mod_id=nexus_mod_id,
             nexus_file_id=nexus_file_id,
-            nexus_domain=str(metadata.get("nexus_domain") or GAME_DOMAIN),
+            nexus_domain=str(metadata.get("nexus_domain") or spec.nexus_domain),
             category=str(metadata.get("category") or ""),
             picture_url=str(metadata.get("picture_url") or ""),
             archive_path=str(archive_path),
@@ -542,17 +670,28 @@ class VaultLinkApp:
                 if meta.get("nexus_file_id") is None and dl.get("nexus_file_id") is not None:
                     meta["nexus_file_id"] = dl["nexus_file_id"]
 
-        temp_dir = Path(tempfile.mkdtemp(prefix="vaultlink_install_"))
+        cfg = self.config_mgr.get()
+        spec = get_game(cfg.active_game)
+        # Extract on disk (under staging/.tmp) rather than RAM-backed /tmp tmpfs on Arch Linux
+        tmp_parent = cfg.effective_staging_dir() / ".tmp"
+        tmp_parent.mkdir(parents=True, exist_ok=True)
+        temp_dir = Path(tempfile.mkdtemp(prefix="vaultlink_install_", dir=str(tmp_parent)))
         try:
             extract_archive(archive, temp_dir)
-            if is_f4se_directory(temp_dir):
+            if is_f4se_directory(temp_dir, game_id=spec.id):
                 InstallSessionManager.cleanup_temp_dir(temp_dir)
-                cfg = self.config_mgr.get()
+                se_status = get_f4se_status(cfg)
                 return {
                     "status": "f4se_detected",
+                    "se_detected": True,
+                    "se_name": spec.se_name,
                     "archive_path": str(archive),
-                    "f4se_status": get_f4se_status(cfg),
-                    "message": "This archive contains F4SE (Fallout 4 Script Extender), which installs into your Fallout 4 game root instead of Data/.",
+                    "f4se_status": se_status,
+                    "se_status": se_status,
+                    "message": (
+                        f"This archive contains {spec.se_name} ({spec.se_full_name}), "
+                        f"which installs into your {spec.display_name} game root instead of Data/."
+                    ),
                 }
             analysis = analyze_extracted_layout(temp_dir)
             fomod_spec: dict[str, Any] | None = None
@@ -570,14 +709,13 @@ class VaultLinkApp:
                 if inferred_id:
                     meta["nexus_mod_id"] = inferred_id
 
-            cfg = self.config_mgr.get()
             scan_root = Path(analysis["content_root"]) if analysis.get("content_root") else temp_dir
             dep_check = check_archive_dependencies(
                 scan_root,
                 cfg,
                 self.store,
                 nexus_mod_id=int(meta["nexus_mod_id"]) if meta.get("nexus_mod_id") else None,
-                domain=str(meta.get("nexus_domain") or GAME_DOMAIN),
+                domain=str(meta.get("nexus_domain") or spec.nexus_domain),
                 archive_name=archive.name,
                 has_fomod=bool(analysis.get("has_fomod")),
             )
@@ -890,13 +1028,17 @@ def _browse_filesystem(raw_path: str, include_files: bool, cfg: AppConfig) -> di
             except OSError:
                 continue
             if is_dir:
+                detected_spec = detect_game_in_dir(entry)
                 dirs.append(
                     {
                         "name": entry.name,
                         "path": str(entry),
                         "is_dir": True,
                         "is_archive": False,
-                        "is_valid_fo4": is_valid_fallout4_dir(entry),
+                        "is_valid_fo4": bool(detected_spec and detected_spec.id == DEFAULT_GAME_ID),
+                        "is_valid_game": detected_spec is not None,
+                        "detected_game_id": detected_spec.id if detected_spec else "",
+                        "detected_game_name": detected_spec.display_name if detected_spec else "",
                     }
                 )
             elif include_files and is_archive_filename(entry.name):
@@ -928,9 +1070,10 @@ def _browse_filesystem(raw_path: str, include_files: bool, cfg: AppConfig) -> di
 
     parent = str(resolved.parent) if resolved.parent != resolved else None
 
+    spec = get_game(cfg.active_game)
     quick_candidates: list[tuple[str, Path]] = [("Home", home)]
     if cfg.install_path:
-        quick_candidates.append(("Fallout 4 Install", Path(cfg.install_path).expanduser()))
+        quick_candidates.append((f"{spec.display_name} Install", Path(cfg.install_path).expanduser()))
     quick_candidates.extend(
         [
             ("Steam (Default)", home / ".local" / "share" / "Steam" / "steamapps" / "common"),
@@ -1194,34 +1337,42 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             self._handle_sse()
             return
 
-        if path == "/api/status":
-            cfg = self.app.config_mgr.get()
-            mods = self.app.store.list_mods()
-            downloads = self.app.download_manager.list_downloads()
-            active_dl = sum(1 for d in downloads if d.get("status") in ("queued", "downloading"))
+        if path == "/api/games":
+            do_discover = parse_bool_param((qs.get("discover") or ["0"])[0], default=False)
             self._send_json(
                 200,
                 {
-                    "app_name": APP_NAME,
-                    "display_name": APP_DISPLAY_NAME,
-                    "version": APP_VERSION,
-                    "config": cfg.to_public_dict(),
-                    "health": run_health_checks(cfg, self.app.store),
-                    "f4se": get_f4se_status(cfg),
-                    "archive_tools": detect_archive_tools(),
-                    "rate_limits": self.app.get_rate_limits(),
-                    "mods_count": len(mods),
-                    "enabled_mods_count": sum(1 for m in mods if m.get("enabled")),
-                    "deployed_count": len(self.app.store.list_deployed_files()),
-                    "needs_deploy": self.app.needs_deploy(),
-                    "downloads_active": active_dl,
+                    "active_game": self.app.active_game_id,
+                    "games": self.app.build_games_summary(discover=do_discover),
                 },
             )
             return
 
+        if path == "/api/status":
+            self._send_json(200, self.app.build_status_payload())
+            return
+
         if path == "/api/discover":
-            installs = [asdict(item) for item in discover_fallout4_installs()]
-            self._send_json(200, {"installs": installs})
+            discover_all = parse_bool_param((qs.get("all") or ["0"])[0], default=False)
+            if discover_all:
+                by_game = {
+                    gid: [asdict(item) for item in items]
+                    for gid, items in discover_all_games().items()
+                }
+                active_gid = self.app.active_game_id
+                self._send_json(
+                    200,
+                    {
+                        "game_id": active_gid,
+                        "installs": by_game.get(active_gid, []),
+                        "by_game": by_game,
+                    },
+                )
+                return
+            req_game = (qs.get("game") or [""])[0].strip() or self.app.active_game_id
+            spec = get_game(req_game)
+            installs = [asdict(item) for item in discover_game_installs(spec.id)]
+            self._send_json(200, {"game_id": spec.id, "installs": installs})
             return
 
         if path == "/api/config":
@@ -1245,12 +1396,12 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, get_display_settings(cfg))
             return
 
-        if path == "/api/f4se/status":
+        if path in ("/api/f4se/status", "/api/script-extender/status"):
             cfg = self.app.config_mgr.get()
             self._send_json(200, get_f4se_status(cfg))
             return
 
-        if path == "/api/f4se/releases":
+        if path in ("/api/f4se/releases", "/api/script-extender/releases"):
             cfg = self.app.config_mgr.get()
             status = get_f4se_status(cfg)
             self._send_json(
@@ -1258,6 +1409,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                 fetch_official_releases(
                     status.get("game_runtime", ""),
                     nexus_api_key=cfg.nexus_api_key,
+                    game_id=cfg.active_game,
                 ),
             )
             return
@@ -1267,9 +1419,18 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             if not cfg.nexus_api_key:
                 self._send_error_json(401, "Nexus Mods API key is required.")
                 return
+            spec = get_game(cfg.active_game)
             client = self.app.get_nexus_client()
-            mods = client.get_trending(GAME_DOMAIN)
-            self._send_json(200, {"mods": mods, "rate_limits": client.get_rate_limits()})
+            mods = client.get_trending(spec.nexus_domain)
+            self._send_json(
+                200,
+                {
+                    "game_id": spec.id,
+                    "domain": spec.nexus_domain,
+                    "mods": mods,
+                    "rate_limits": client.get_rate_limits(),
+                },
+            )
             return
 
         if path == "/api/downloads":
@@ -1320,7 +1481,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/plugins":
             cfg = self.app.config_mgr.get()
             payload = scan_and_sync_plugins(cfg, self.app.store)
-            payload["masterlist"] = get_masterlist_status()
+            payload["masterlist"] = get_masterlist_status(cfg.active_game)
             self._send_json(200, payload)
             return
 
@@ -1364,10 +1525,18 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json(404, "Image file not found.")
             return
 
-        ctype = STATIC_CONTENT_TYPES.get(resolved.suffix.lower())
+        safe_raster_types = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+            ".bmp": "image/bmp",
+        }
+        ctype = safe_raster_types.get(resolved.suffix.lower())
         if not ctype:
-            guessed, _ = mimetypes.guess_type(str(resolved))
-            ctype = guessed or "application/octet-stream"
+            self._send_error_json(415, "Unsupported FOMOD image format.")
+            return
         self._send_bytes(200, resolved.read_bytes(), ctype)
 
     def _handle_sse(self) -> None:
@@ -1404,11 +1573,19 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             self._handle_install_upload(qs)
             return
 
-        if path == "/api/f4se/upload":
+        if path in ("/api/f4se/upload", "/api/script-extender/upload"):
             self._handle_f4se_upload(qs)
             return
 
         body = self._read_json_body()
+
+        if path == "/api/games/select":
+            game_id = str(body.get("game_id") or "").strip()
+            if not game_id:
+                raise ValueError("Missing 'game_id'.")
+            status_payload = self.app.switch_game(game_id)
+            self._send_json(200, status_payload)
+            return
 
         if path == "/api/display":
             cfg = self.app.config_mgr.get()
@@ -1447,11 +1624,15 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                 updates["install_path"] = new_install
                 explicit_pfx = str(updates.get("proton_prefix", "")).strip() if "proton_prefix" in updates else ""
                 if new_install and new_install != old_cfg.install_path and not explicit_pfx:
-                    discovered_pfx = discover_proton_prefix(Path(new_install).expanduser())
+                    discovered_pfx = discover_proton_prefix(
+                        Path(new_install).expanduser(), game_id=old_cfg.active_game
+                    )
                     if discovered_pfx is not None:
                         updates["proton_prefix"] = str(discovered_pfx)
                 elif new_install and not old_cfg.proton_prefix and not explicit_pfx:
-                    discovered_pfx = discover_proton_prefix(Path(new_install).expanduser())
+                    discovered_pfx = discover_proton_prefix(
+                        Path(new_install).expanduser(), game_id=old_cfg.active_game
+                    )
                     if discovered_pfx is not None:
                         updates["proton_prefix"] = str(discovered_pfx)
 
@@ -1487,7 +1668,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, res)
             return
 
-        if path == "/api/f4se/install-official":
+        if path in ("/api/f4se/install-official", "/api/script-extender/install-official"):
             cfg = self.app.config_mgr.get()
             url = str(body.get("url") or "").strip()
             raw_fid = body.get("nexus_file_id")
@@ -1505,7 +1686,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {**res, "health": run_health_checks(cfg, self.app.store)})
             return
 
-        if path == "/api/f4se/install-archive":
+        if path in ("/api/f4se/install-archive", "/api/script-extender/install-archive"):
             archive_path_raw = str(body.get("archive_path") or "").strip()
             if not archive_path_raw:
                 raise ValueError("Missing 'archive_path'.")
@@ -1523,7 +1704,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {**res, "health": run_health_checks(cfg, self.app.store)})
             return
 
-        if path == "/api/f4se/steam-shim":
+        if path in ("/api/f4se/steam-shim", "/api/script-extender/steam-shim"):
             if "enabled" not in body:
                 raise ValueError("Missing 'enabled'.")
             cfg = self.app.config_mgr.get()
@@ -1532,7 +1713,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {**res, "health": run_health_checks(cfg, self.app.store)})
             return
 
-        if path == "/api/f4se/launch":
+        if path in ("/api/f4se/launch", "/api/script-extender/launch"):
             cfg = self.app.config_mgr.get()
             deploy_res = None
             if bool(body.get("auto_deploy", False)):
@@ -1598,9 +1779,10 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/nexus/lookup":
             raw_input = str(body.get("input") or "").strip()
-            parsed = parse_nexus_input(raw_input)
+            active_spec = self.app.active_game
+            parsed = parse_nexus_input(raw_input, default_domain=active_spec.nexus_domain)
             if parsed["type"] == "nxm":
-                res = self.app.download_manager.handle_nxm_uri(raw_input)
+                res = self.app.handle_nxm_uri(raw_input)
                 self.app.broker.publish("nxm_received", {"uri": raw_input, **res})
                 self._send_json(
                     200,
@@ -1608,6 +1790,8 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                         "mode": "nxm",
                         "parsed": res["parsed"],
                         "download": res["download"],
+                        "game_id": res.get("game_id"),
+                        "switched_game": res.get("switched_game", False),
                     },
                 )
                 return
@@ -1635,6 +1819,8 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                     )
                     files_list.append(item)
 
+            matched_spec = get_game_by_nexus_domain(domain)
+            domain_mismatch = bool(matched_spec and matched_spec.id != active_spec.id)
             is_premium = bool((cfg.nexus_user or {}).get("is_premium", False))
             advice = analyze_nexus_mod(mod_data, files_list, cfg, self.app.store)
             self._send_json(
@@ -1646,6 +1832,8 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                     "files": files_list,
                     "is_premium": is_premium,
                     "advice": advice,
+                    "domain_mismatch": domain_mismatch,
+                    "mismatch_game": game_spec_to_dict(matched_spec) if domain_mismatch and matched_spec else None,
                     "rate_limits": client.get_rate_limits(),
                 },
             )
@@ -1656,7 +1844,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("Both 'mod_id' and 'file_id' are required.")
             mod_id = int(body["mod_id"])
             file_id = int(body["file_id"])
-            domain = str(body.get("domain") or GAME_DOMAIN)
+            domain = str(body.get("domain") or self.app.active_game.nexus_domain)
             mod_name = str(body.get("mod_name") or "")
             file_name = str(body.get("file_name") or "")
             key = body.get("key")
@@ -1688,7 +1876,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             uri = str(body.get("uri") or "").strip()
             if not uri:
                 raise ValueError("Missing 'uri'.")
-            res = self.app.download_manager.handle_nxm_uri(uri)
+            res = self.app.handle_nxm_uri(uri)
             self.app.broker.publish("nxm_received", {"uri": uri, **res})
             self._send_json(200, res)
             return
@@ -1826,15 +2014,16 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/plugins/loot-update":
-            ml = update_loot_masterlist()
+            cfg = self.app.config_mgr.get()
+            ml = update_loot_masterlist(game_id=cfg.active_game)
             self._send_json(200, {"masterlist": ml})
             return
 
         if path == "/api/plugins/sort":
             cfg = self.app.config_mgr.get()
             if bool(body.get("update_masterlist", False)):
-                update_loot_masterlist()
-            loot_rules = load_cached_loot_rules()
+                update_loot_masterlist(game_id=cfg.active_game)
+            loot_rules = load_cached_loot_rules(game_id=cfg.active_game)
             synced = scan_and_sync_plugins(cfg, self.app.store)
             input_plugins = synced["plugins"]
             if isinstance(body.get("enabled_map"), dict):
@@ -1843,13 +2032,14 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                     low = str(p["filename"]).lower()
                     if low in emap and not p.get("is_official"):
                         p["enabled"] = emap[low]
-            sorted_res = sort_plugins(input_plugins, loot_rules=loot_rules)
+            sorted_res = sort_plugins(input_plugins, loot_rules=loot_rules, game_id=cfg.active_game)
             write_res = None
             if bool(body.get("save", False)):
                 write_res = write_plugins_files(cfg, self.app.store, sorted_res["plugins"])
                 refreshed = scan_and_sync_plugins(cfg, self.app.store)
                 sorted_res["plugins"] = refreshed["plugins"]
                 sorted_res["full_plugin_count"] = refreshed["full_plugin_count"]
+                sorted_res["medium_plugin_count"] = refreshed.get("medium_plugin_count", 0)
                 sorted_res["light_plugin_count"] = refreshed["light_plugin_count"]
                 sorted_res["warnings"] = refreshed["warnings"]
             self._send_json(200, {**sorted_res, "write": write_res})
@@ -2002,7 +2192,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path == "/api/f4se":
+        if path in ("/api/f4se", "/api/script-extender"):
             cfg = self.app.config_mgr.get()
             res = uninstall_f4se(cfg)
             self.app.broker.publish("f4se_updated", res)
