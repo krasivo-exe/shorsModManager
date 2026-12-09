@@ -389,13 +389,15 @@ class TestPathsAndDiagnostics(unittest.TestCase):
         self.assertEqual(vals["display"]["ipresentinterval"], "0")
         self.assertEqual(vals["launcher"]["benablefileselection"], "1")
 
-        # Verify GET & POST /api/display
-        server, _app = create_server(host="127.0.0.1", port=0)
+        # Verify GET & POST /api/display (with default session token auth)
+        server, _port = create_server(host="127.0.0.1", port=0)
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
         try:
             base = f"http://127.0.0.1:{server.server_address[1]}"
-            with urllib.request.urlopen(f"{base}/api/display", timeout=5) as resp:
+            auth_headers = {"X-VaultLink-Token": server.app.api_token}
+            get_req = urllib.request.Request(f"{base}/api/display", headers=auth_headers)
+            with urllib.request.urlopen(get_req, timeout=5) as resp:
                 got = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(got["width"], 2560)
             self.assertEqual(got["mode"], "fullscreen")
@@ -403,7 +405,7 @@ class TestPathsAndDiagnostics(unittest.TestCase):
             req = urllib.request.Request(
                 f"{base}/api/display",
                 data=json.dumps({"width": 3840, "height": 2160, "mode": "borderless", "vsync": True}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", **auth_headers},
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=5) as resp:

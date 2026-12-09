@@ -22,7 +22,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-title">VAULTLINK</div>
-          <div class="brand-sub"><span id="brand-game-short">FO4</span> · Linux <span id="app-version" class="mono">v1.2.0</span></div>
+          <div class="brand-sub"><span id="brand-game-short">FO4</span> · Linux <span id="app-version" class="mono">v1.2.1</span></div>
         </div>
       </div>
 
@@ -46,41 +46,6 @@
               <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
             </svg>
             <span>Scan All Bethesda Games...</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Per-Game Mod Profile Switcher -->
-      <div class="profile-switcher" id="profile-switcher">
-        <button class="profile-switcher-btn" id="profile-switcher-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Switch or manage mod profiles for the active game">
-          <span class="profile-switcher-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
-              <circle cx="9" cy="7" r="4"/>
-              <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
-              <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
-            </svg>
-          </span>
-          <span class="game-switcher-info">
-            <span class="game-switcher-label">PROFILE</span>
-            <span class="game-switcher-name" id="profile-switcher-name">Default</span>
-          </span>
-          <span class="pill pill-muted mono profile-count-pill" id="profile-switcher-count">0/0</span>
-          <svg class="game-switcher-caret" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2">
-            <polyline points="6 9 12 15 18 9"/>
-          </svg>
-        </button>
-        <div class="game-switcher-menu hidden" id="profile-switcher-menu" role="listbox" aria-label="Select Mod Profile">
-          <div id="profile-switcher-list" class="switcher-menu-list"></div>
-          <div class="switcher-menu-divider"></div>
-          <button class="switcher-menu-action" id="btn-open-profile-manager" type="button">
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
-              <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
-              <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
-              <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
-            </svg>
-            <span>Manage Profiles...</span>
           </button>
         </div>
       </div>
@@ -494,20 +459,6 @@
 
         <!-- ================= TAB 2: MODS ================= -->
         <section id="tab-mods" class="tab-panel">
-          <div id="mods-profile-bar" class="mods-profile-bar">
-            <div class="mods-profile-bar-left">
-              <span class="pill pill-ok">Profile</span>
-              <strong id="mods-active-profile-name">Default</strong>
-              <span id="mods-active-profile-stats" class="pill pill-muted mono">0/0 enabled</span>
-              <span class="muted small">Staged mods &amp; manually installed Data/ files are never deleted when switching profiles.</span>
-            </div>
-            <div class="btn-group">
-              <button id="btn-mods-profile-undo" class="btn btn-amber btn-sm hidden" type="button" title="Switch back to your previous profile">↶ Switch Back</button>
-              <button id="btn-mods-profile-clone" class="btn btn-secondary btn-sm" type="button" title="Clone current profile so you can experiment safely">Clone Profile</button>
-              <button id="btn-mods-profile-manage" class="btn btn-secondary btn-sm" type="button">Switch / Manage Profiles</button>
-            </div>
-          </div>
-
           <div id="mods-deploy-banner" class="alert-banner alert-warn hidden">
             <div class="alert-banner-body">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
@@ -1064,71 +1015,6 @@
     </div>
   </div>
 
-  <!-- ================= MODAL 4C: PROFILE MANAGER ================= -->
-  <div id="modal-profiles" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-profiles-title">
-    <div class="modal modal-lg">
-      <div class="modal-header">
-        <div>
-          <h3 id="modal-profiles-title">Mod Profiles</h3>
-          <p id="modal-profiles-subtitle" class="muted small">Each profile keeps its own mod enablement, priority order, conflict overrides, and plugin load order without duplicating staged files on disk.</p>
-        </div>
-        <button class="icon-btn modal-close" data-close-modal="modal-profiles" type="button" aria-label="Close">✕</button>
-      </div>
-      <div class="modal-body">
-        <div class="profile-safety-banner">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-            <path d="M9 12l2 2 4-4"/>
-          </svg>
-          <div>
-            <strong>Non-Destructive Profile Switching:</strong> Switching or creating profiles <strong>never deletes</strong> your staged mods, downloads, or manually installed files in <code class="mono">Data/</code>. Your current profile is automatically saved before switching, and you can choose to keep active mods enabled or switch back in one click.
-          </div>
-        </div>
-
-        <form id="profile-create-form" class="profile-create-card">
-          <div class="profile-create-title">Create New Profile</div>
-          <div class="profile-create-grid">
-            <div class="form-field">
-              <label for="profile-create-name">Profile Name</label>
-              <input id="profile-create-name" type="text" class="input" maxlength="80" required placeholder="e.g. Survival Run, Vanilla+, Testing..." />
-            </div>
-            <div class="form-field">
-              <label for="profile-create-source">Starting Mod Setup</label>
-              <select id="profile-create-source" class="input">
-                <option value="__current__">Clone Current Profile (Keep Active Mods)</option>
-                <option value="__blank__">Clean Slate (Starts Disabled — Keeps All Installed Mods)</option>
-              </select>
-            </div>
-          </div>
-          <div class="form-field">
-            <label for="profile-create-notes">Notes <span class="muted">(optional)</span></label>
-            <input id="profile-create-notes" type="text" class="input" maxlength="500" placeholder="Optional notes about load order, playthrough, or mod focus..." />
-          </div>
-          <div class="profile-create-footer">
-            <label class="f4se-inline-check">
-              <input id="profile-create-activate" type="checkbox" checked />
-              <span>Switch after creating</span>
-            </label>
-            <button id="btn-profile-create" class="btn btn-primary btn-sm" type="submit">Create Profile</button>
-          </div>
-        </form>
-
-        <div class="profiles-toolbar">
-          <span id="profiles-manager-count" class="muted small mono">1 profile</span>
-          <label class="f4se-inline-check">
-            <input id="profiles-auto-deploy-toggle" type="checkbox" />
-            <span>Deploy immediately when switching</span>
-          </label>
-        </div>
-
-        <div id="profiles-manager-list" class="profiles-manager-list"></div>
-      </div>
-      <div class="modal-footer">
-        <button class="btn btn-secondary" data-close-modal="modal-profiles" type="button">Close</button>
-      </div>
-    </div>
-  </div>
-
   <!-- ================= MODAL 4D: SCAN ALL BETHESDA GAMES ================= -->
   <div id="modal-games-scan" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-games-scan-title">
     <div class="modal modal-lg">
@@ -1151,29 +1037,6 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-secondary" data-close-modal="modal-games-scan" type="button">Close</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ================= MODAL 4E: SAFE PROFILE SWITCH PREVIEW ================= -->
-  <div id="modal-profile-switch" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-profile-switch-title">
-    <div class="modal modal-lg">
-      <div class="modal-header">
-        <div>
-          <h3 id="modal-profile-switch-title">Switch Profile Safely</h3>
-          <p id="modal-profile-switch-subtitle" class="muted small">Review what will change before switching profiles. No installed mod files are ever deleted.</p>
-        </div>
-        <button class="icon-btn modal-close" data-close-modal="modal-profile-switch" type="button" aria-label="Close">✕</button>
-      </div>
-      <div class="modal-body" id="profile-switch-body"></div>
-      <div class="modal-footer" id="profile-switch-footer">
-        <label class="f4se-inline-check flex-1">
-          <input id="profile-switch-deploy-now" type="checkbox" />
-          <span>Deploy changes to <code class="mono">Data/</code> immediately</span>
-        </label>
-        <button class="btn btn-secondary" data-close-modal="modal-profile-switch" type="button">Cancel</button>
-        <button id="btn-profile-switch-merge" class="btn btn-secondary" type="button" title="Switch to this profile while keeping all of your currently active mods turned on">Switch &amp; Keep Current Mods</button>
-        <button id="btn-profile-switch-apply" class="btn btn-primary" type="button">Switch Profile</button>
       </div>
     </div>
   </div>

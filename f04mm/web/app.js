@@ -46,9 +46,6 @@
     activeGameId: "fallout4",
     activeGame: null,
     games: [],
-    activeProfileId: null,
-    activeProfile: null,
-    profiles: [],
     status: null,
     config: {},
     health: null,
@@ -126,16 +123,6 @@
       files: [],
       search: "",
     },
-    profilesModal: {
-      open: false,
-      editingId: null,
-    },
-    profileSwitchModal: {
-      open: false,
-      targetId: null,
-      preview: null,
-    },
-    lastSwitchedFrom: null,
     gamesScanModal: {
       open: false,
       loading: false,
@@ -212,12 +199,23 @@
     return String(num);
   }
 
+  function getSessionToken() {
+    const meta = document.querySelector('meta[name="vaultlink-token"]');
+    return meta ? (meta.getAttribute("content") || "").trim() : "";
+  }
+
   async function apiFetch(url, options = {}) {
     const fetchOpts = { ...options };
+    const headers = { ...(fetchOpts.headers || {}) };
+    const tok = getSessionToken();
+    if (tok && !headers["X-VaultLink-Token"]) {
+      headers["X-VaultLink-Token"] = tok;
+    }
     if (fetchOpts.body && typeof fetchOpts.body === "object" && !(fetchOpts.body instanceof File) && !(fetchOpts.body instanceof Blob)) {
-      fetchOpts.headers = { "Content-Type": "application/json", ...(fetchOpts.headers || {}) };
+      headers["Content-Type"] = headers["Content-Type"] || "application/json";
       fetchOpts.body = JSON.stringify(fetchOpts.body);
     }
+    fetchOpts.headers = headers;
     const res = await fetch(url, fetchOpts);
     const text = await res.text();
     let data = {};
@@ -521,9 +519,6 @@
     if ($("settings-lock-plugins-title")) {
       $("settings-lock-plugins-title").innerHTML = `Lock <code class="mono">${escapeHtml(ptxtName)}</code> Read-Only`;
     }
-    if ($("modal-profiles-title")) {
-      $("modal-profiles-title").textContent = `Mod Profiles — ${gName}`;
-    }
   }
 
   function renderGameSwitcher() {
@@ -571,728 +566,10 @@
     if (btn) btn.setAttribute("aria-expanded", "false");
   }
 
-  function closeProfileSwitcherMenu() {
-    const btn = $("profile-switcher-btn");
-    const menu = $("profile-switcher-menu");
-    if (menu) menu.classList.add("hidden");
-    if (btn) btn.setAttribute("aria-expanded", "false");
-  }
-
-  function applyProfilesPayload(data) {
-    if (!data || typeof data !== "object") return;
-    if (Array.isArray(data.profiles)) {
-      state.profiles = data.profiles;
-    }
-    if (data.active_profile_id !== undefined && data.active_profile_id !== null) {
-      state.activeProfileId = data.active_profile_id;
-    }
-    if (data.active_profile && typeof data.active_profile === "object") {
-      state.activeProfile = data.active_profile;
-      if (state.activeProfile.id !== undefined && state.activeProfile.id !== null) {
-        state.activeProfileId = state.activeProfile.id;
-      }
-    } else if (Array.isArray(state.profiles) && state.profiles.length > 0) {
-      const found =
-        state.profiles.find((p) => p.is_active) ||
-        state.profiles.find((p) => String(p.id) === String(state.activeProfileId)) ||
-        state.profiles[0];
-      state.activeProfile = found || null;
-      if (found) state.activeProfileId = found.id;
-    }
-  }
-
-  function renderProfileSwitcher() {
-    const nameEl = $("profile-switcher-name");
-    const countEl = $("profile-switcher-count");
-    const listEl = $("profile-switcher-list");
-
-    const profiles = Array.isArray(state.profiles) ? state.profiles : [];
-    const active =
-      state.activeProfile ||
-      profiles.find((p) => p.is_active) ||
-      profiles.find((p) => String(p.id) === String(state.activeProfileId)) ||
-      profiles[0] ||
-      null;
-
-    if (nameEl) {
-      nameEl.textContent = (active && active.name) || "Default";
-    }
-    if (countEl) {
-      const enabled =
-        active && active.enabled_mods_count !== undefined
-          ? Number(active.enabled_mods_count)
-          : state.mods.filter((m) => m.enabled).length;
-      const total =
-        active && active.total_mods_count !== undefined
-          ? Number(active.total_mods_count)
-          : state.mods.length;
-      countEl.textContent = `${enabled}/${total}`;
-      countEl.title = `${enabled} enabled of ${total} staged mod(s) in this profile`;
-    }
-
-    // Also keep the Mods tab Active Profile bar synced
-    const barName = $("mods-active-profile-name");
-    const barStats = $("mods-active-profile-stats");
-    const undoBtn = $("btn-mods-profile-undo");
-    if (barName) {
-      barName.textContent = (active && active.name) || "Default";
-    }
-    if (barStats) {
-      const enabled =
-        active && active.enabled_mods_count !== undefined
-          ? Number(active.enabled_mods_count)
-          : state.mods.filter((m) => m.enabled).length;
-      const total =
-        active && active.total_mods_count !== undefined
-          ? Number(active.total_mods_count)
-          : state.mods.length;
-      barStats.textContent = `${enabled}/${total} enabled`;
-    }
-    if (undoBtn) {
-      const prev = state.lastSwitchedFrom;
-      const canUndo =
-        prev &&
-        prev.gameId === state.activeGameId &&
-        prev.id !== undefined &&
-        prev.id !== null &&
-        String(prev.id) !== String(active && active.id) &&
-        profiles.some((p) => String(p.id) === String(prev.id));
-      undoBtn.classList.toggle("hidden", !canUndo);
-      if (canUndo) {
-        undoBtn.textContent = `↶ Switch Back to ${prev.name}`;
-      }
-    }
-
-    if (listEl) {
-      if (profiles.length === 0) {
-        listEl.innerHTML = `<div class="muted small" style="padding:6px 8px;">Default profile</div>`;
-      } else {
-        listEl.innerHTML = profiles
-          .map((p) => {
-            const isAct = Boolean(p.is_active || (active && String(p.id) === String(active.id)));
-            const en = Number(p.enabled_mods_count ?? 0);
-            const tot = Number(p.total_mods_count ?? 0);
-            return `
-              <button
-                class="game-switcher-item ${isAct ? "active" : ""}"
-                type="button"
-                role="option"
-                aria-selected="${isAct ? "true" : "false"}"
-                data-switch-profile="${escapeHtml(String(p.id))}"
-              >
-                <span class="game-status-dot ${isAct ? "dot-ok" : ""}"></span>
-                <span class="game-switcher-item-name">${escapeHtml(p.name || "Unnamed")}</span>
-                <span class="game-switcher-item-meta mono">${en}/${tot}</span>
-              </button>
-            `;
-          })
-          .join("");
-      }
-    }
-  }
-
-  async function applyProfileSwitchData(data) {
-    if (!data || typeof data !== "object") return;
-    applyProfilesPayload(data);
-
-    if (data.status && typeof data.status === "object") {
-      state.status = data.status;
-      if (data.status.config) state.config = data.status.config;
-      if (data.status.health) state.health = data.status.health;
-      if (data.status.f4se) state.f4se = data.status.f4se;
-      if (data.status.deployed_count !== undefined) {
-        state.deployedCount = Number(data.status.deployed_count || 0);
-      }
-      if (typeof data.status.needs_deploy === "boolean") {
-        state.needsDeploy = data.status.needs_deploy;
-      }
-      applyProfilesPayload(data.status);
-    }
-
-    if (typeof data.needs_deploy === "boolean") {
-      state.needsDeploy = data.needs_deploy;
-    }
-    if (data.deploy && typeof data.deploy === "object" && data.deploy.deployed_count !== undefined) {
-      state.deployedCount = Number(data.deploy.deployed_count || 0);
-    }
-
-    let hasMods = false;
-    if (Array.isArray(data.mods)) {
-      state.mods = data.mods;
-      hasMods = true;
-    } else if (data.mods && typeof data.mods === "object" && Array.isArray(data.mods.mods)) {
-      state.mods = data.mods.mods;
-      if (data.mods.conflicts) state.conflicts = data.mods.conflicts;
-      hasMods = true;
-    }
-    if (data.conflicts && typeof data.conflicts === "object") {
-      state.conflicts = data.conflicts;
-    }
-
-    let hasPlugins = false;
-    if (data.plugins) {
-      applyPluginsPayload(data.plugins, { resetLootNotes: true });
-      state.pluginsDirty = false;
-      hasPlugins = true;
-    }
-
-    renderProfileSwitcher();
-    if (state.profilesModal.open) renderProfilesModal();
-    if (hasMods) renderMods();
-    if (hasPlugins) renderPlugins();
-    renderHealth();
-    renderF4se();
-    applyStatusUI();
-
-    const refreshTasks = [];
-    if (!hasMods) refreshTasks.push(loadMods());
-    if (!hasPlugins) refreshTasks.push(loadPlugins());
-    if (!data.status) refreshTasks.push(loadStatus());
-    if (refreshTasks.length > 0) {
-      await Promise.allSettled(refreshTasks);
-    }
-  }
-
-  async function loadProfiles() {
-    try {
-      const data = await apiFetch("/api/profiles");
-      applyProfilesPayload(data);
-      renderProfileSwitcher();
-      if (state.profilesModal.open) {
-        renderProfilesModal();
-      }
-    } catch (err) {
-      toast("Failed to Load Profiles", err.message, "error");
-    }
-  }
-
-  function closeProfileSwitchModal() {
-    const el = $("modal-profile-switch");
-    if (el) el.classList.add("hidden");
-    state.profileSwitchModal.open = false;
-    state.profileSwitchModal.targetId = null;
-    state.profileSwitchModal.preview = null;
-  }
-
-  function renderProfileSwitchModal() {
-    const pm = state.profileSwitchModal;
-    const prev = pm.preview;
-    const body = $("profile-switch-body");
-    if (!prev || !body) return;
-
-    const cur = prev.current_profile || {};
-    const tgt = prev.target_profile || {};
-    const toEnable = Array.isArray(prev.to_enable) ? prev.to_enable : [];
-    const toDisable = Array.isArray(prev.to_disable) ? prev.to_disable : [];
-    const unchanged = Array.isArray(prev.unchanged_enabled) ? prev.unchanged_enabled : [];
-    const unmanaged = Array.isArray(prev.unmanaged_data_plugins) ? prev.unmanaged_data_plugins : [];
-    const totalStaged = Number(prev.total_staged_mods || 0);
-
-    if ($("modal-profile-switch-title")) {
-      $("modal-profile-switch-title").textContent = `Switch Profile: ${cur.name || "Current"} → ${tgt.name || "Target"}`;
-    }
-    if ($("modal-profile-switch-subtitle")) {
-      $("modal-profile-switch-subtitle").textContent =
-        `Review mod changes for ${activeGame().display_name} before switching. Your staged mod files are never deleted.`;
-    }
-
-    const renderModItems = (items, cls, emptyMsg) => {
-      if (!items.length) return `<div class="muted small">${escapeHtml(emptyMsg)}</div>`;
-      return items
-        .map(
-          (m) => `
-          <div class="profile-diff-item ${cls}">
-            <span class="truncate" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span>
-            ${m.version ? `<span class="muted mono small">${escapeHtml(m.version)}</span>` : ""}
-          </div>
-        `
-        )
-        .join("");
-    };
-
-    const dirtyWarningHtml = state.pluginsDirty
-      ? `
-        <div class="alert-banner alert-warn">
-          <div class="alert-banner-body">
-            <span><strong>Unsaved Plugin Load Order:</strong> You have unsaved changes in the Plugins tab for <strong>${escapeHtml(cur.name || "Current")}</strong>.</span>
-          </div>
-          <label class="f4se-inline-check" style="white-space:nowrap;">
-            <input id="profile-switch-save-plugins" type="checkbox" checked />
-            <span>Save before switching</span>
-          </label>
-        </div>
-      `
-      : "";
-
-    const unmanagedHtml =
-      unmanaged.length > 0
-        ? `
-        <div class="muted small">
-          <strong>Manually installed plugins in Data/ (untouched):</strong>
-          <span class="mono">${escapeHtml(unmanaged.slice(0, 8).join(", "))}${unmanaged.length > 8 ? ` (+${unmanaged.length - 8} more)` : ""}</span>
-        </div>
-      `
-        : "";
-
-    body.innerHTML = `
-      <div class="profile-safety-banner">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-          <path d="M9 12l2 2 4-4"/>
-        </svg>
-        <div>
-          <strong>Zero mods will be wiped:</strong> All <strong>${totalStaged}</strong> staged mod(s) stay safely on disk, <strong>${escapeHtml(cur.name || "Current")}</strong> is auto-saved so you can switch back anytime, and ${
-            unmanaged.length > 0
-              ? `<strong>${unmanaged.length}</strong> manually installed plugin(s) in <code class="mono">Data/</code> stay untouched.`
-              : `any manually installed files in <code class="mono">Data/</code> stay untouched.`
-          }
-        </div>
-      </div>
-
-      ${dirtyWarningHtml}
-
-      <div class="profile-switch-summary-strip">
-        <span class="pill pill-ok mono">+${toEnable.length} will enable</span>
-        <span class="pill ${toDisable.length > 0 ? "pill-warn" : "pill-muted"} mono">-${toDisable.length} will deactivate (kept in staging)</span>
-        <span class="pill pill-blue mono">${unchanged.length} stay enabled</span>
-        ${
-          prev.priority_changed_count > 0
-            ? `<span class="pill pill-muted mono">${Number(prev.priority_changed_count)} priority change(s)</span>`
-            : ""
-        }
-      </div>
-
-      <div class="profile-switch-diff-grid">
-        <div class="profile-diff-col">
-          <div class="profile-diff-col-head">
-            <span>Will Enable in "${escapeHtml(tgt.name || "Target")}"</span>
-            <span class="pill pill-ok mono">${toEnable.length}</span>
-          </div>
-          <div class="profile-diff-list">
-            ${renderModItems(toEnable, "is-add", "No additional mods enabled.")}
-          </div>
-        </div>
-
-        <div class="profile-diff-col">
-          <div class="profile-diff-col-head">
-            <span>Will Deactivate (Kept Installed)</span>
-            <span class="pill ${toDisable.length > 0 ? "pill-warn" : "pill-muted"} mono">${toDisable.length}</span>
-          </div>
-          <div class="profile-diff-list">
-            ${renderModItems(toDisable, "is-off", "None of your currently active mods will be disabled.")}
-          </div>
-        </div>
-      </div>
-
-      ${unmanagedHtml}
-    `;
-
-    const mergeBtn = $("btn-profile-switch-merge");
-    if (mergeBtn) {
-      mergeBtn.classList.toggle("hidden", toDisable.length === 0);
-      mergeBtn.textContent = `Switch & Keep ${toDisable.length} Active Mod${toDisable.length === 1 ? "" : "s"}`;
-    }
-    const applyBtn = $("btn-profile-switch-apply");
-    if (applyBtn) {
-      applyBtn.textContent = `Switch to "${tgt.name || "Profile"}"`;
-    }
-  }
-
-  async function executeProfileSwitch(profileId, { autoDeploy = null, mode = "switch", triggerBtn = null } = {}) {
-    const shouldDeploy =
-      autoDeploy !== null
-        ? Boolean(autoDeploy)
-        : Boolean(state.config && state.config.auto_deploy_on_change);
-
-    if (triggerBtn) {
-      setButtonLoading(triggerBtn, true, shouldDeploy ? "Switching & Deploying..." : "Switching...");
-    }
-    try {
-      const data = await apiFetch(`/api/profiles/${encodeURIComponent(String(profileId))}/select`, {
-        method: "POST",
-        body: { auto_deploy: shouldDeploy, mode },
-      });
-      if (data.previous_profile_id !== undefined && data.previous_profile_id !== null) {
-        state.lastSwitchedFrom = {
-          id: data.previous_profile_id,
-          name: data.previous_profile_name || "Previous Profile",
-          gameId: state.activeGameId,
-        };
-      }
-      closeProfileSwitchModal();
-      await applyProfileSwitchData(data);
-      const activeName = (state.activeProfile && state.activeProfile.name) || "Profile";
-      const dep = data.deploy;
-      const summary = data.switch_summary || {};
-      const warnings = dep && Array.isArray(dep.warnings) ? dep.warnings : [];
-      const diffNote =
-        mode === "merge_keep_enabled"
-          ? `Kept ${summary.kept_enabled ?? 0} active mod(s) enabled · +${summary.enabled_added ?? 0} added.`
-          : `+${summary.enabled_added ?? 0} enabled · ${summary.enabled_removed ?? 0} deactivated (all ${summary.staged_preserved_count ?? state.mods.length} staged mods kept).`;
-
-      if (warnings.length > 0) {
-        toast(`Switched to "${activeName}"`, `${diffNote} Deployed with warning: ${warnings[0]}`, "warn", 6500);
-      } else if (dep && dep.deployed_count !== undefined) {
-        toast(`Switched to "${activeName}"`, `${diffNote} Deployed ${dep.deployed_count} file(s).`, "ok", 4500);
-      } else {
-        toast(
-          `Switched to "${activeName}"`,
-          `${diffNote}${state.needsDeploy ? " Click Deploy Mods when ready to sync Data/." : ""}`,
-          "ok",
-          4500
-        );
-      }
-    } catch (err) {
-      if (err.status === 409 && err.data && err.data.missing_dependencies && err.data.dependency_report) {
-        closeProfileSwitchModal();
-        await Promise.allSettled([loadStatus(), loadMods(), loadPlugins(), loadProfiles()]);
-        openDependencyGateModal(err.data.dependency_report, {
-          title: "Profile Switched — Missing Dependencies Before Deploy",
-          proceedLabel: "Deploy Anyway",
-          onProceed: () => deployMods(null, { ignoreMissingDeps: true }),
-        });
-      } else {
-        toast("Profile Switch Failed", err.message, "error", 6000);
-      }
-    } finally {
-      if (triggerBtn) setButtonLoading(triggerBtn, false);
-    }
-  }
-
-  async function selectProfile(profileId, { autoDeploy = null, triggerBtn = null, forcePreview = false, skipPreview = false } = {}) {
-    closeProfileSwitcherMenu();
-    if (profileId === null || profileId === undefined || profileId === "") return;
-    if (String(profileId) === String(state.activeProfileId)) return;
-
-    const shouldDeploy =
-      autoDeploy !== null
-        ? Boolean(autoDeploy)
-        : Boolean(state.config && state.config.auto_deploy_on_change);
-
-    if (!skipPreview) {
-      try {
-        const preview = await apiFetch(`/api/profiles/${encodeURIComponent(String(profileId))}/preview`);
-        const wouldDisable = Array.isArray(preview.to_disable) && preview.to_disable.length > 0;
-        if (forcePreview || wouldDisable || state.pluginsDirty) {
-          state.profileSwitchModal = {
-            open: true,
-            targetId: profileId,
-            preview,
-          };
-          const deployCb = $("profile-switch-deploy-now");
-          if (deployCb) deployCb.checked = shouldDeploy;
-          renderProfileSwitchModal();
-          $("modal-profile-switch").classList.remove("hidden");
-          return;
-        }
-      } catch (_err) {
-        // Fall through to direct non-destructive switch if preview endpoint fails
-      }
-    }
-
-    await executeProfileSwitch(profileId, { autoDeploy: shouldDeploy, mode: "switch", triggerBtn });
-  }
-
-  function openProfilesModal() {
-    closeProfileSwitcherMenu();
-    closeGameSwitcherMenu();
-    state.profilesModal.open = true;
-    state.profilesModal.editingId = null;
-
-    const autoDeployCb = $("profiles-auto-deploy-toggle");
-    if (autoDeployCb) {
-      autoDeployCb.checked = Boolean(state.config && state.config.auto_deploy_on_change);
-    }
-    if ($("modal-profiles-title")) {
-      $("modal-profiles-title").textContent = `Mod Profiles — ${activeGame().display_name}`;
-    }
-
-    renderProfilesModal();
-    $("modal-profiles").classList.remove("hidden");
-    loadProfiles();
-  }
-
-  function closeProfilesModal() {
-    $("modal-profiles").classList.add("hidden");
-    state.profilesModal.open = false;
-    state.profilesModal.editingId = null;
-  }
-
-  function renderProfilesModal() {
-    const listEl = $("profiles-manager-list");
-    const countEl = $("profiles-manager-count");
-    const sourceSel = $("profile-create-source");
-    if (!listEl) return;
-
-    const profiles = Array.isArray(state.profiles) ? state.profiles : [];
-    const active =
-      state.activeProfile ||
-      profiles.find((p) => p.is_active) ||
-      profiles.find((p) => String(p.id) === String(state.activeProfileId)) ||
-      profiles[0] ||
-      null;
-    const activeIdStr = active ? String(active.id) : "";
-    const autoDeploy = Boolean($("profiles-auto-deploy-toggle") && $("profiles-auto-deploy-toggle").checked);
-
-    if (countEl) {
-      countEl.textContent = `${profiles.length} profile${profiles.length === 1 ? "" : "s"} for ${activeGame().short_name || activeGame().display_name}`;
-    }
-
-    if (sourceSel) {
-      const prevVal = sourceSel.value || "__current__";
-      const otherProfiles = profiles.filter((p) => String(p.id) !== activeIdStr);
-      const opts = [
-        `<option value="__current__">Clone Current Profile (${escapeHtml((active && active.name) || "Default")}) — Keep Active Mods</option>`,
-        `<option value="__blank__">Clean Slate (Starts Disabled — Keeps All Installed Mods)</option>`,
-      ];
-      if (otherProfiles.length > 0) {
-        opts.push(
-          `<optgroup label="Clone Existing Profile">${otherProfiles
-            .map(
-              (p) =>
-                `<option value="${escapeHtml(String(p.id))}">Clone: ${escapeHtml(p.name)} (${Number(p.enabled_mods_count ?? 0)}/${Number(p.total_mods_count ?? 0)})</option>`
-            )
-            .join("")}</optgroup>`
-        );
-      }
-      sourceSel.innerHTML = opts.join("");
-      const stillValid = Array.from(sourceSel.options).some((o) => o.value === prevVal);
-      sourceSel.value = stillValid ? prevVal : "__current__";
-    }
-
-    if (profiles.length === 0) {
-      listEl.innerHTML = `<div class="empty-inline muted">No profiles loaded yet.</div>`;
-      return;
-    }
-
-    const disableDelete = profiles.length <= 1;
-    const editingIdStr =
-      state.profilesModal.editingId !== null && state.profilesModal.editingId !== undefined
-        ? String(state.profilesModal.editingId)
-        : "";
-
-    listEl.innerHTML = profiles
-      .map((p) => {
-        const pidStr = String(p.id);
-        const isActive = Boolean(p.is_active || pidStr === activeIdStr);
-        const isEditing = editingIdStr !== "" && pidStr === editingIdStr;
-        const en = Number(p.enabled_mods_count ?? 0);
-        const tot = Number(p.total_mods_count ?? 0);
-        const updated = formatDate(p.updated_at || p.created_at);
-
-        if (isEditing) {
-          return `
-            <div class="profile-row ${isActive ? "is-active" : ""}" data-profile-row="${escapeHtml(pidStr)}">
-              <form class="profile-inline-edit" data-profile-edit-form="${escapeHtml(pidStr)}">
-                <div class="profile-inline-grid">
-                  <div class="form-field">
-                    <label>Profile Name</label>
-                    <input type="text" class="input" data-inline-name maxlength="80" required value="${escapeHtml(p.name || "")}" />
-                  </div>
-                  <div class="form-field">
-                    <label>Notes</label>
-                    <input type="text" class="input" data-inline-notes maxlength="500" value="${escapeHtml(p.notes || "")}" placeholder="Optional notes..." />
-                  </div>
-                </div>
-                <div class="profile-inline-actions">
-                  <button type="button" class="btn btn-secondary btn-xs btn-profile-cancel-edit">Cancel</button>
-                  <button type="submit" class="btn btn-primary btn-xs btn-profile-save-edit">Save</button>
-                </div>
-              </form>
-            </div>
-          `;
-        }
-
-        return `
-          <div class="profile-row ${isActive ? "is-active" : ""}" data-profile-row="${escapeHtml(pidStr)}">
-            <div class="profile-row-main">
-              <div class="profile-row-header">
-                <span class="profile-row-name">${escapeHtml(p.name || "Unnamed")}</span>
-                ${isActive ? `<span class="pill pill-ok">ACTIVE</span>` : ""}
-                <span class="pill pill-muted mono">${en}/${tot} mods</span>
-              </div>
-              ${p.notes ? `<div class="profile-row-notes">${escapeHtml(p.notes)}</div>` : ""}
-              ${updated ? `<div class="profile-row-meta">Updated ${escapeHtml(updated)}</div>` : ""}
-            </div>
-            <div class="profile-row-actions">
-              ${
-                !isActive
-                  ? `<button type="button" class="btn btn-primary btn-xs btn-profile-switch" data-profile-id="${escapeHtml(pidStr)}">${autoDeploy ? "Preview &amp; Switch" : "Switch"}</button>`
-                  : ""
-              }
-              <button type="button" class="btn btn-secondary btn-xs btn-profile-clone" data-profile-id="${escapeHtml(pidStr)}">Clone</button>
-              <button type="button" class="btn btn-secondary btn-xs btn-profile-rename" data-profile-id="${escapeHtml(pidStr)}">Rename</button>
-              <button type="button" class="btn btn-danger-outline btn-xs btn-profile-delete" data-profile-id="${escapeHtml(pidStr)}" ${disableDelete ? 'disabled title="At least one profile must exist"' : ""}>Delete</button>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-  }
-
-  async function handleCreateProfile(e) {
-    e.preventDefault();
-    const nameInput = $("profile-create-name");
-    const notesInput = $("profile-create-notes");
-    const sourceSel = $("profile-create-source");
-    const activateCb = $("profile-create-activate");
-    const autoDeployCb = $("profiles-auto-deploy-toggle");
-    const btn = $("btn-profile-create");
-
-    const name = nameInput ? nameInput.value.trim() : "";
-    const notes = notesInput ? notesInput.value.trim() : "";
-    if (!name) {
-      toast("Profile Name Required", "Enter a name for the new profile.", "warn");
-      if (nameInput) nameInput.focus();
-      return;
-    }
-
-    const sourceVal = sourceSel ? sourceSel.value : "__current__";
-    const activate = Boolean(activateCb && activateCb.checked);
-    const autoDeploy = Boolean(autoDeployCb && autoDeployCb.checked);
-
-    const body = {
-      name,
-      notes,
-      activate,
-      auto_deploy: activate ? autoDeploy : false,
-    };
-    if (sourceVal === "__blank__") {
-      body.blank = true;
-    } else if (sourceVal === "__current__") {
-      body.blank = false;
-      if (state.activeProfileId !== null && state.activeProfileId !== undefined) {
-        body.clone_from_id = state.activeProfileId;
-      }
-    } else {
-      body.blank = false;
-      const srcProf = state.profiles.find((p) => String(p.id) === sourceVal);
-      body.clone_from_id = srcProf ? srcProf.id : sourceVal;
-    }
-
-    setButtonLoading(btn, true, "Creating...");
-    try {
-      const data = await apiFetch("/api/profiles", {
-        method: "POST",
-        body,
-      });
-      if (nameInput) nameInput.value = "";
-      if (notesInput) notesInput.value = "";
-      if (activate) {
-        await applyProfileSwitchData(data);
-      } else {
-        applyProfilesPayload(data);
-        renderProfileSwitcher();
-        renderProfilesModal();
-      }
-      const createdName = (data.profile && data.profile.name) || name;
-      toast(
-        "Profile Created",
-        activate ? `Created and switched to "${createdName}".` : `Created profile "${createdName}".`,
-        "ok"
-      );
-    } catch (err) {
-      toast("Create Profile Failed", err.message, "error", 6000);
-    } finally {
-      setButtonLoading(btn, false);
-    }
-  }
-
-  function prefillCloneProfile(profileId) {
-    const prof = state.profiles.find((p) => String(p.id) === String(profileId));
-    if (!prof) return;
-    const nameInput = $("profile-create-name");
-    const notesInput = $("profile-create-notes");
-    const sourceSel = $("profile-create-source");
-    const copyName = `${prof.name} (Copy)`.slice(0, 80);
-
-    if (nameInput) nameInput.value = copyName;
-    if (notesInput) notesInput.value = prof.notes || "";
-    if (sourceSel) {
-      const isAct = Boolean(prof.is_active || String(prof.id) === String(state.activeProfileId));
-      sourceSel.value = isAct ? "__current__" : String(prof.id);
-    }
-    if (nameInput) {
-      nameInput.focus();
-      nameInput.select();
-    }
-  }
-
-  async function saveProfileInlineEdit(profileId, formEl) {
-    const nameInp = formEl.querySelector("[data-inline-name]");
-    const notesInp = formEl.querySelector("[data-inline-notes]");
-    const saveBtn = formEl.querySelector(".btn-profile-save-edit");
-    const name = nameInp ? nameInp.value.trim() : "";
-    const notes = notesInp ? notesInp.value.trim() : "";
-    if (!name) {
-      toast("Profile Name Required", "Profile name cannot be empty.", "warn");
-      if (nameInp) nameInp.focus();
-      return;
-    }
-
-    setButtonLoading(saveBtn, true, "Saving...");
-    try {
-      const data = await apiFetch(`/api/profiles/${encodeURIComponent(String(profileId))}`, {
-        method: "PATCH",
-        body: { name, notes },
-      });
-      state.profilesModal.editingId = null;
-      applyProfilesPayload(data);
-      renderProfileSwitcher();
-      renderProfilesModal();
-      toast("Profile Updated", `Saved "${(data.profile && data.profile.name) || name}".`, "ok", 3000);
-    } catch (err) {
-      toast("Update Profile Failed", err.message, "error", 6000);
-      setButtonLoading(saveBtn, false);
-    }
-  }
-
-  async function deleteProfileById(profileId, triggerBtn = null) {
-    const prof = state.profiles.find((p) => String(p.id) === String(profileId));
-    if (!prof) return;
-    if (state.profiles.length <= 1) {
-      toast("Cannot Delete Profile", "At least one profile must remain for each game.", "warn");
-      return;
-    }
-
-    const res = await confirmDialog({
-      title: `Delete Profile "${prof.name}"?`,
-      message: `This permanently deletes the "${prof.name}" profile's mod list and load order configuration. Your staged mod files on disk will NOT be deleted and remain available in all other profiles.`,
-      confirmText: "Delete Profile",
-      danger: true,
-    });
-    if (!res.confirmed) return;
-
-    const autoDeploy = Boolean($("profiles-auto-deploy-toggle") && $("profiles-auto-deploy-toggle").checked);
-    if (triggerBtn) setButtonLoading(triggerBtn, true, "Deleting...");
-    try {
-      const data = await apiFetch(
-        `/api/profiles/${encodeURIComponent(String(profileId))}?auto_deploy=${autoDeploy ? 1 : 0}`,
-        { method: "DELETE" }
-      );
-      if (String(state.profilesModal.editingId) === String(profileId)) {
-        state.profilesModal.editingId = null;
-      }
-      if (data.was_active) {
-        await applyProfileSwitchData(data);
-      } else {
-        applyProfilesPayload(data);
-        renderProfileSwitcher();
-        renderProfilesModal();
-      }
-      toast("Profile Deleted", `Deleted "${prof.name}". Staged mod files were kept intact.`, "ok");
-    } catch (err) {
-      toast("Delete Profile Failed", err.message, "error", 6000);
-    } finally {
-      if (triggerBtn) setButtonLoading(triggerBtn, false);
-    }
-  }
-
   // ================= SCAN ALL BETHESDA GAMES MODAL =================
 
   function openGamesScanModal() {
     closeGameSwitcherMenu();
-    closeProfileSwitcherMenu();
     state.gamesScanModal.open = true;
     $("modal-games-scan").classList.remove("hidden");
     scanAllBethesdaGames();
@@ -1492,7 +769,6 @@
 
   async function switchGame(gameId, { silent = false } = {}) {
     closeGameSwitcherMenu();
-    closeProfileSwitcherMenu();
     if (!gameId || gameId === state.activeGameId) return;
     try {
       const data = await apiFetch("/api/games/select", {
@@ -1508,11 +784,6 @@
       state.f4se = data.f4se || null;
       state.needsDeploy = Boolean(data.needs_deploy);
       state.deployedCount = Number(data.deployed_count || 0);
-      state.profiles = [];
-      state.activeProfile = null;
-      state.activeProfileId = null;
-      state.profilesModal.editingId = null;
-      applyProfilesPayload(data);
 
       // Reset per-game transient UI caches
       state.f4seReleases = [];
@@ -1527,8 +798,6 @@
 
       applyGameBranding();
       renderGameSwitcher();
-      renderProfileSwitcher();
-      if (state.profilesModal.open) renderProfilesModal();
       applyStatusUI();
       renderHealth();
       renderF4se();
@@ -1548,7 +817,6 @@
       }
       applyStatusUI();
       renderGameSwitcher();
-      renderProfileSwitcher();
 
       if (!silent) {
         toast("Switched Game", `Now managing ${activeGame().display_name}.`, "ok", 3000);
@@ -1615,12 +883,9 @@
       }
       state.needsDeploy = Boolean(data.needs_deploy);
       state.deployedCount = Number(data.deployed_count || 0);
-      applyProfilesPayload(data);
 
       applyGameBranding();
       renderGameSwitcher();
-      renderProfileSwitcher();
-      if (state.profilesModal.open) renderProfilesModal();
       applyStatusUI();
       renderHealth();
       renderF4se();
@@ -1677,21 +942,6 @@
     const modsBadge = $("badge-mods");
     modsBadge.textContent = `${enabledCount}/${totalMods}`;
     modsBadge.className = `nav-badge mono ${state.needsDeploy ? "badge-warn" : ""}`;
-    if (state.activeProfile) {
-      state.activeProfile.enabled_mods_count = enabledCount;
-      state.activeProfile.total_mods_count = totalMods;
-    }
-    if (Array.isArray(state.profiles) && state.activeProfileId !== null && state.activeProfileId !== undefined) {
-      const pEntry = state.profiles.find((p) => String(p.id) === String(state.activeProfileId));
-      if (pEntry) {
-        pEntry.enabled_mods_count = enabledCount;
-        pEntry.total_mods_count = totalMods;
-      }
-    }
-    const profCountEl = $("profile-switcher-count");
-    if (profCountEl) {
-      profCountEl.textContent = `${enabledCount}/${totalMods}`;
-    }
 
     // Downloads badge
     const activeDls =
@@ -2804,11 +2054,13 @@
 
     try {
       const qs = enableShim ? "?enable_steam_shim=1" : "";
+      const token = getSessionToken();
       const res = await fetch(`/api/f4se/upload${qs}`, {
         method: "POST",
         headers: {
           "X-Filename": encodeURIComponent(file.name),
           "Content-Type": "application/octet-stream",
+          ...(token ? { "X-VaultLink-Token": token } : {}),
         },
         body: file,
       });
@@ -4227,11 +3479,13 @@
     progressWrap.classList.remove("hidden");
 
     try {
+      const token = getSessionToken();
       const res = await fetch("/api/install/upload", {
         method: "POST",
         headers: {
           "X-Filename": encodeURIComponent(file.name),
           "Content-Type": "application/octet-stream",
+          ...(token ? { "X-VaultLink-Token": token } : {}),
         },
         body: file,
       });
@@ -5682,41 +4936,14 @@
       toast("NXM Download Error", detail, "error", 6500);
     });
 
-    es.addEventListener("profile_changed", (ev) => {
-      try {
-        const payload = JSON.parse(ev.data);
-        if (!payload || (payload.game_id && payload.game_id !== state.activeGameId)) return;
-        const prevActiveId = state.activeProfileId;
-        applyProfilesPayload(payload);
-        if (typeof payload.needs_deploy === "boolean") {
-          state.needsDeploy = payload.needs_deploy;
-        }
-        renderProfileSwitcher();
-        if (state.profilesModal.open) renderProfilesModal();
-        applyStatusUI();
-        if (
-          payload.active_profile_id !== undefined &&
-          String(payload.active_profile_id) !== String(prevActiveId)
-        ) {
-          Promise.allSettled([loadStatus(), loadMods(), loadPlugins()]);
-        }
-      } catch (_e) {
-        loadProfiles();
-      }
-    });
-
     es.addEventListener("game_changed", (ev) => {
       try {
         const payload = JSON.parse(ev.data);
         if (payload && payload.game_id && payload.game_id !== state.activeGameId) {
           state.activeGameId = payload.game_id;
           if (payload.game) state.activeGame = payload.game;
-          state.profiles = [];
-          state.activeProfile = null;
-          state.activeProfileId = null;
           applyGameBranding();
           renderGameSwitcher();
-          renderProfileSwitcher();
           Promise.allSettled([
             loadStatus(),
             loadMods(),
@@ -5752,14 +4979,13 @@
   // ================= EVENT BINDING =================
 
   function bindEvents() {
-    // Game switcher & Profile switcher dropdowns (mutually exclusive)
+    // Game switcher dropdown
     const gsBtn = $("game-switcher-btn");
     const gsMenu = $("game-switcher-menu");
     if (gsBtn && gsMenu) {
       gsBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         const isOpen = !gsMenu.classList.contains("hidden");
-        closeProfileSwitcherMenu();
         gsMenu.classList.toggle("hidden", isOpen);
         gsBtn.setAttribute("aria-expanded", isOpen ? "false" : "true");
       });
@@ -5776,144 +5002,11 @@
       });
     }
 
-    const psBtn = $("profile-switcher-btn");
-    const psMenu = $("profile-switcher-menu");
-    if (psBtn && psMenu) {
-      psBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const isOpen = !psMenu.classList.contains("hidden");
-        closeGameSwitcherMenu();
-        if (!isOpen) renderProfileSwitcher();
-        psMenu.classList.toggle("hidden", isOpen);
-        psBtn.setAttribute("aria-expanded", isOpen ? "false" : "true");
-      });
-      psMenu.addEventListener("click", (e) => {
-        const manageBtn = e.target.closest("#btn-open-profile-manager");
-        if (manageBtn) {
-          openProfilesModal();
-          return;
-        }
-        const opt = e.target.closest("[data-switch-profile]");
-        if (opt) {
-          selectProfile(opt.dataset.switchProfile);
-        }
-      });
-    }
-
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#game-switcher")) {
         closeGameSwitcherMenu();
       }
-      if (!e.target.closest("#profile-switcher")) {
-        closeProfileSwitcherMenu();
-      }
     });
-
-    // Profile Manager Modal
-    const profCreateForm = $("profile-create-form");
-    if (profCreateForm) {
-      profCreateForm.addEventListener("submit", handleCreateProfile);
-    }
-    const profAutoDeployCb = $("profiles-auto-deploy-toggle");
-    if (profAutoDeployCb) {
-      profAutoDeployCb.addEventListener("change", () => {
-        renderProfilesModal();
-      });
-    }
-    const profListEl = $("profiles-manager-list");
-    if (profListEl) {
-      profListEl.addEventListener("click", (e) => {
-        const switchBtn = e.target.closest(".btn-profile-switch");
-        if (switchBtn && switchBtn.dataset.profileId) {
-          const autoDep = Boolean($("profiles-auto-deploy-toggle") && $("profiles-auto-deploy-toggle").checked);
-          selectProfile(switchBtn.dataset.profileId, { autoDeploy: autoDep, triggerBtn: switchBtn, forcePreview: true });
-          return;
-        }
-        const cloneBtn = e.target.closest(".btn-profile-clone");
-        if (cloneBtn && cloneBtn.dataset.profileId) {
-          prefillCloneProfile(cloneBtn.dataset.profileId);
-          return;
-        }
-        const renameBtn = e.target.closest(".btn-profile-rename");
-        if (renameBtn && renameBtn.dataset.profileId) {
-          state.profilesModal.editingId = renameBtn.dataset.profileId;
-          renderProfilesModal();
-          const nameInp = profListEl.querySelector("[data-inline-name]");
-          if (nameInp) {
-            nameInp.focus();
-            nameInp.select();
-          }
-          return;
-        }
-        const cancelEditBtn = e.target.closest(".btn-profile-cancel-edit");
-        if (cancelEditBtn) {
-          state.profilesModal.editingId = null;
-          renderProfilesModal();
-          return;
-        }
-        const delBtn = e.target.closest(".btn-profile-delete");
-        if (delBtn && delBtn.dataset.profileId) {
-          deleteProfileById(delBtn.dataset.profileId, delBtn);
-        }
-      });
-      profListEl.addEventListener("submit", (e) => {
-        const form = e.target.closest("[data-profile-edit-form]");
-        if (!form) return;
-        e.preventDefault();
-        saveProfileInlineEdit(form.dataset.profileEditForm, form);
-      });
-    }
-
-    // Mods tab Active Profile bar & Safe Profile Switch Modal
-    const modsProfManage = $("btn-mods-profile-manage");
-    if (modsProfManage) {
-      modsProfManage.addEventListener("click", openProfilesModal);
-    }
-    const modsProfClone = $("btn-mods-profile-clone");
-    if (modsProfClone) {
-      modsProfClone.addEventListener("click", () => {
-        openProfilesModal();
-        if (state.activeProfileId !== null && state.activeProfileId !== undefined) {
-          prefillCloneProfile(state.activeProfileId);
-        }
-      });
-    }
-    const modsProfUndo = $("btn-mods-profile-undo");
-    if (modsProfUndo) {
-      modsProfUndo.addEventListener("click", (e) => {
-        const prev = state.lastSwitchedFrom;
-        if (prev && prev.id !== null && prev.id !== undefined) {
-          selectProfile(prev.id, { triggerBtn: e.currentTarget, skipPreview: true });
-        }
-      });
-    }
-    const handleConfirmProfileSwitch = async (mode, btn) => {
-      const targetId = state.profileSwitchModal.targetId;
-      if (targetId === null || targetId === undefined) return;
-      const savePluginsCb = $("profile-switch-save-plugins");
-      if (state.pluginsDirty && savePluginsCb && savePluginsCb.checked) {
-        try {
-          await savePluginsOrder();
-        } catch (_err) {
-          return;
-        }
-      }
-      const deployNowCb = $("profile-switch-deploy-now");
-      const autoDep = deployNowCb ? Boolean(deployNowCb.checked) : null;
-      await executeProfileSwitch(targetId, { autoDeploy: autoDep, mode, triggerBtn: btn });
-    };
-    const profSwitchApplyBtn = $("btn-profile-switch-apply");
-    if (profSwitchApplyBtn) {
-      profSwitchApplyBtn.addEventListener("click", (e) =>
-        handleConfirmProfileSwitch("switch", e.currentTarget)
-      );
-    }
-    const profSwitchMergeBtn = $("btn-profile-switch-merge");
-    if (profSwitchMergeBtn) {
-      profSwitchMergeBtn.addEventListener("click", (e) =>
-        handleConfirmProfileSwitch("merge_keep_enabled", e.currentTarget)
-      );
-    }
 
     // Scan All Bethesda Games Modal
     if ($("btn-scan-all-games")) {
@@ -5965,13 +5058,6 @@
         }
         if (mId === "modal-conflicts") state.conflictsModal.open = false;
         if (mId === "modal-mod-files") state.modFilesModal.open = false;
-        if (mId === "modal-profiles") {
-          state.profilesModal.open = false;
-          state.profilesModal.editingId = null;
-        }
-        if (mId === "modal-profile-switch") {
-          closeProfileSwitchModal();
-        }
         if (mId === "modal-games-scan") state.gamesScanModal.open = false;
         return;
       }
@@ -6654,17 +5740,12 @@
       } else if (state.modFilesModal.open) {
         $("modal-mod-files").classList.add("hidden");
         state.modFilesModal.open = false;
-      } else if (state.profileSwitchModal.open) {
-        closeProfileSwitchModal();
-      } else if (state.profilesModal.open) {
-        closeProfilesModal();
       } else if (state.gamesScanModal.open) {
         closeGamesScanModal();
       } else if (state.installModal.open) {
         cancelInstallModal();
       } else {
         closeGameSwitcherMenu();
-        closeProfileSwitcherMenu();
       }
     });
   }
@@ -6679,9 +5760,6 @@
     const warmTasks = [loadMods(), loadDownloads(), loadPlugins(), loadF4seReleases(false), loadDisplaySettings(false)];
     if (!state.f4se) {
       warmTasks.push(loadF4seStatus());
-    }
-    if (!state.profiles.length) {
-      warmTasks.push(loadProfiles());
     }
     await Promise.allSettled(warmTasks);
     applyStatusUI();

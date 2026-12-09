@@ -21,11 +21,13 @@ VERSION="${SHORSMM_VERSION:-latest}"
 
 UNINSTALL=0
 SKIP_DESKTOP=0
+SKIP_CHECKSUM="${SHORSMM_SKIP_CHECKSUM:-0}"
 
 for arg in "$@"; do
     case "$arg" in
         --uninstall) UNINSTALL=1 ;;
         --no-desktop) SKIP_DESKTOP=1 ;;
+        --skip-checksum) SKIP_CHECKSUM=1 ;;
         --help|-h)
             cat <<EOF
 VaultLink / Shor's Mod Manager Installer
@@ -35,10 +37,11 @@ Usage:
   curl -fsSL https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/main/install.sh | bash -s -- [options]
 
 Options:
-  --uninstall    Remove installed application files, symlinks, and .desktop entries
-                 (preserves your mods, downloads, and ~/.config/f04mm settings)
-  --no-desktop   Skip installing the desktop menu launcher and nxm:// handler
-  -h, --help     Show this help message
+  --uninstall      Remove installed application files, symlinks, and .desktop entries
+                   (preserves your mods, downloads, and ~/.config/f04mm settings)
+  --no-desktop     Skip installing the desktop menu launcher and nxm:// handler
+  --skip-checksum  Skip SHA256SUMS.txt verification (not recommended)
+  -h, --help       Show this help message
 
 Environment variables:
   SHORSMM_INSTALL_DIR  Target directory (default: \$XDG_DATA_HOME/shors-mod-manager)
@@ -104,18 +107,28 @@ fi
 info "Downloading VaultLink (${VERSION})..."
 if curl -fsSL "$RELEASE_URL" -o "$TARBALL" 2>/dev/null; then
     DOWNLOADED_FROM="release"
-    if curl -fsSL "$SUMS_URL" -o "$SUMS_FILE" 2>/dev/null; then
-        if command -v sha256sum >/dev/null 2>&1; then
-            EXPECTED_HASH="$(awk '/shors-mod-manager\.tar\.gz/{print $1; exit}' "$SUMS_FILE")"
-            if [ -n "$EXPECTED_HASH" ]; then
-                ACTUAL_HASH="$(sha256sum "$TARBALL" | awk '{print $1}')"
-                if [ "$EXPECTED_HASH" != "$ACTUAL_HASH" ]; then
-                    error "SHA256 checksum mismatch! Expected $EXPECTED_HASH, got $ACTUAL_HASH."
-                    exit 1
-                fi
-                info "Verified SHA256 checksum."
-            fi
+    if [ "$SKIP_CHECKSUM" != "1" ]; then
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            error "sha256sum is required to verify release integrity (pass --skip-checksum to override)."
+            exit 1
         fi
+        if ! curl -fsSL "$SUMS_URL" -o "$SUMS_FILE" 2>/dev/null; then
+            error "Failed to download SHA256SUMS.txt from $SUMS_URL (pass --skip-checksum to override)."
+            exit 1
+        fi
+        EXPECTED_HASH="$(awk '/shors-mod-manager\.tar\.gz/{print $1; exit}' "$SUMS_FILE")"
+        if [ -z "$EXPECTED_HASH" ]; then
+            error "SHA256SUMS.txt did not contain an entry for shors-mod-manager.tar.gz."
+            exit 1
+        fi
+        ACTUAL_HASH="$(sha256sum "$TARBALL" | awk '{print $1}')"
+        if [ "$EXPECTED_HASH" != "$ACTUAL_HASH" ]; then
+            error "SHA256 checksum mismatch! Expected $EXPECTED_HASH, got $ACTUAL_HASH."
+            exit 1
+        fi
+        info "Verified SHA256 checksum."
+    else
+        warn "Skipping SHA256 checksum verification (--skip-checksum)."
     fi
 else
     if [ "$VERSION" != "latest" ]; then
@@ -182,7 +195,7 @@ fi
 
 # Check desktop WebView runtime & archive tools and print distro-specific hints
 HAS_WEBVIEW=0
-if python3 -c "import sys; sys.path.insert(0, '$INSTALL_DIR'); from f04mm.desktop import detect_desktop_backends; raise SystemExit(0 if detect_desktop_backends() else 1)" 2>/dev/null; then
+if python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from f04mm.desktop import detect_desktop_backends; raise SystemExit(0 if detect_desktop_backends() else 1)' "$INSTALL_DIR" 2>/dev/null; then
     HAS_WEBVIEW=1
 fi
 

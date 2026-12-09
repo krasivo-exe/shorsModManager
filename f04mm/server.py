@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import errno
+import hmac
 import json
 import mimetypes
 import os
 import queue
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -42,7 +44,6 @@ from .deployer import (
     DeployError,
     deploy_mods,
     detect_conflicts,
-    detect_unmanaged_data_plugins,
     purge_deployments,
     resolve_winning_files,
     uninstall_mod,
@@ -226,15 +227,23 @@ def parse_bool_param(val: str | None, default: bool = False) -> bool:
     return val.strip().lower() in ("1", "true", "yes", "on")
 
 
-def write_server_info(host: str, port: int, server_file: Path | None = None) -> Path:
+def write_server_info(
+    host: str,
+    port: int,
+    server_file: Path | None = None,
+    *,
+    token: str = "",
+) -> Path:
     path = server_file or get_app_paths()["server_file"]
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "pid": os.getpid(),
         "host": host,
         "port": int(port),
         "url": f"http://{host}:{port}",
     }
+    if token:
+        payload["token"] = token
     tmp = path.with_suffix(".json.tmp")
     raw = json.dumps(payload, indent=2).encode("utf-8")
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -392,8 +401,10 @@ class VaultLinkApp:
         config_mgr: ConfigManager | None = None,
         store: StateStore | None = None,
         launcher_script: Path | None = None,
+        api_token: str | None = None,
     ) -> None:
         self.config_mgr = config_mgr or ConfigManager()
+        self.api_token = api_token if api_token is not None else secrets.token_urlsafe(32)
         initial_game = self.config_mgr.get().active_game or DEFAULT_GAME_ID
         self._stores: dict[str, StateStore] = {}
         if store is not None:
@@ -438,122 +449,19 @@ class VaultLinkApp:
         """Switch the active Bethesda game, rebinding config, DB store, and notifying clients."""
         spec = get_game(game_id)
         with self._game_lock:
-            cfg = self.config_mgr.set_active_game(spec.id)
+            self.config_mgr.set_active_game(spec.id)
             target_store = self.get_store(spec.id)
             self.store = target_store
             self.download_manager.store = target_store
             self.sessions.cleanup_all()
-            active_profile = target_store.get_active_profile()
         self.broker.publish(
             "game_changed",
             {
                 "game_id": spec.id,
                 "game": game_spec_to_dict(spec),
-                "active_profile": active_profile,
             },
         )
         return self.build_status_payload()
-
-    def build_profiles_payload(self) -> dict[str, Any]:
-        profiles = self.store.list_profiles()
-        active = next((p for p in profiles if p.get("is_active")), None)
-        if active is None:
-            active = self.store.get_active_profile()
-            profiles = self.store.list_profiles()
-        return {
-            "game_id": self.active_game_id,
-            "active_profile_id": active["id"],
-            "active_profile": active,
-            "profiles": profiles,
-        }
-
-    def _finalize_profile_activation(
-        self,
-        *,
-        auto_deploy: bool | None = None,
-    ) -> dict[str, Any]:
-        cfg = self.config_mgr.get()
-        deploy_res = self._maybe_auto_deploy(cfg, force_deploy=auto_deploy)
-        needs_deploy = self.needs_deploy()
-        plugins_payload = scan_and_sync_plugins(cfg, self.store, persist=not needs_deploy)
-        plugins_payload["masterlist"] = get_masterlist_status(cfg.active_game)
-        profiles_data = self.build_profiles_payload()
-        self.broker.publish(
-            "profile_changed",
-            {
-                "game_id": cfg.active_game,
-                "active_profile_id": profiles_data["active_profile_id"],
-                "active_profile": profiles_data["active_profile"],
-                "needs_deploy": needs_deploy,
-            },
-        )
-        return {
-            "status": self.build_status_payload(),
-            "active_profile_id": profiles_data["active_profile_id"],
-            "active_profile": profiles_data["active_profile"],
-            "profiles": profiles_data["profiles"],
-            "mods": self.store.list_mods(),
-            "conflicts": detect_conflicts(self.store),
-            "plugins": plugins_payload,
-            "deploy": deploy_res,
-            "needs_deploy": needs_deploy,
-        }
-
-    def preview_profile_switch(self, profile_id: int) -> dict[str, Any]:
-        """Return a non-destructive diff preview for switching to `profile_id`."""
-        cfg = self.config_mgr.get()
-        preview = self.store.preview_profile_switch(profile_id)
-        unmanaged = detect_unmanaged_data_plugins(cfg, self.store)
-        return {
-            "game_id": cfg.active_game,
-            **preview,
-            "unmanaged_data_plugins": unmanaged,
-            "unmanaged_data_plugins_count": len(unmanaged),
-            "staging_untouched": True,
-        }
-
-    def select_profile(
-        self,
-        profile_id: int,
-        *,
-        auto_deploy: bool | None = None,
-        mode: str = "switch",
-    ) -> dict[str, Any]:
-        """Activate a mod profile for the active game without wiping staged or unmanaged mods.
-
-        mode:
-          - "switch": cleanly apply target profile's saved mod/plugin/override state (active profile is auto-saved first).
-          - "merge_keep_enabled": activate target profile while keeping all currently active mods enabled.
-        """
-        clean_mode = str(mode or "switch").strip().lower()
-        if clean_mode not in ("switch", "merge_keep_enabled"):
-            raise ValueError(
-                f"Invalid profile switch mode '{mode}'. Expected 'switch' or 'merge_keep_enabled'."
-            )
-        preserve_enabled = clean_mode == "merge_keep_enabled"
-        with self._game_lock:
-            preview = self.preview_profile_switch(profile_id)
-            prev_prof = preview["current_profile"]
-
-            self.store.switch_profile(profile_id, preserve_enabled=preserve_enabled)
-            res = self._finalize_profile_activation(auto_deploy=auto_deploy)
-
-        enabled_added = len(preview["to_enable"])
-        enabled_removed = 0 if preserve_enabled else len(preview["to_disable"])
-        kept_enabled = len(preview["unchanged_enabled"]) + (
-            len(preview["to_disable"]) if preserve_enabled else 0
-        )
-        res["previous_profile_id"] = prev_prof["id"]
-        res["previous_profile_name"] = prev_prof["name"]
-        res["switch_summary"] = {
-            "mode": clean_mode,
-            "enabled_added": enabled_added,
-            "enabled_removed": enabled_removed,
-            "kept_enabled": kept_enabled,
-            "staged_preserved_count": preview["total_staged_mods"],
-            "unmanaged_preserved_count": preview["unmanaged_data_plugins_count"],
-        }
-        return res
 
     def auto_configure_games(
         self,
@@ -666,7 +574,6 @@ class VaultLinkApp:
         downloads = self.download_manager.list_downloads()
         active_dl = sum(1 for d in downloads if d.get("status") in ("queued", "downloading"))
         se_status = get_f4se_status(cfg)
-        profiles_data = self.build_profiles_payload()
         return {
             "app_name": APP_NAME,
             "display_name": APP_DISPLAY_NAME,
@@ -674,9 +581,6 @@ class VaultLinkApp:
             "active_game": spec.id,
             "game": game_spec_to_dict(spec),
             "games": self.build_games_summary(discover=False),
-            "active_profile_id": profiles_data["active_profile_id"],
-            "active_profile": profiles_data["active_profile"],
-            "profiles": profiles_data["profiles"],
             "config": cfg.to_public_dict(),
             "health": run_health_checks(cfg, self.store),
             "f4se": se_status,
@@ -1040,9 +944,12 @@ class VaultLinkServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         app: VaultLinkApp,
         server_file: Path | None = None,
+        *,
+        require_auth: bool = False,
     ) -> None:
         self.app = app
         self.server_file = server_file or get_app_paths()["server_file"]
+        self.require_auth = bool(require_auth)
         self.shutdown_event = threading.Event()
         super().__init__(server_address, VaultLinkRequestHandler)
 
@@ -1536,6 +1443,30 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         self._dispatch("DELETE")
 
+    def _extract_session_cookie(self) -> str:
+        raw_cookie = self.headers.get("Cookie", "")
+        if not raw_cookie:
+            return ""
+        for part in raw_cookie.split(";"):
+            item = part.strip()
+            if item.startswith("vaultlink_session="):
+                return item.split("=", 1)[1].strip()
+        return ""
+
+    def _is_authenticated(self) -> bool:
+        if not getattr(self.server, "require_auth", False):
+            return True
+        expected = self.app.api_token
+        if not expected:
+            return True
+        hdr_tok = (self.headers.get("X-VaultLink-Token") or "").strip()
+        if hdr_tok and hmac.compare_digest(hdr_tok, expected):
+            return True
+        cookie_tok = self._extract_session_cookie()
+        if cookie_tok and hmac.compare_digest(cookie_tok, expected):
+            return True
+        return False
+
     def _dispatch(self, method: str) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -1546,12 +1477,50 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json(403, origin_err, close_connection=True)
             return
 
+        # Bootstrap authenticated HttpOnly session cookie when launched with /?token=<api_token>
+        if (
+            method == "GET"
+            and path in ("", "/", "/index.html")
+            and getattr(self.server, "require_auth", False)
+            and "token" in qs
+        ):
+            provided = str((qs.get("token") or [""])[0]).strip()
+            if provided and self.app.api_token and hmac.compare_digest(provided, self.app.api_token):
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header(
+                    "Set-Cookie",
+                    f"vaultlink_session={self.app.api_token}; HttpOnly; SameSite=Strict; Path=/",
+                )
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self._send_security_headers(include_csp=False)
+                self.end_headers()
+                return
+            self._send_error_json(401, "Invalid VaultLink session token.", close_connection=True)
+            return
+
         try:
             if not path.startswith("/api/"):
                 if method == "GET":
+                    if path in ("", "/", "/index.html") and not self._is_authenticated():
+                        self._send_error_json(
+                            401,
+                            "VaultLink session token required. Launch VaultLink via ./f04mm.py.",
+                            close_connection=True,
+                        )
+                        return
                     self._handle_static(path)
                 else:
-                    self._send_error_json(405, "Method not allowed.")
+                    self._send_error_json(405, "Method not allowed.", close_connection=True)
+                return
+
+            if not self._is_authenticated():
+                self._send_error_json(
+                    401,
+                    "Unauthorized: missing or invalid X-VaultLink-Token.",
+                    close_connection=True,
+                )
                 return
 
             if method == "GET":
@@ -1614,7 +1583,15 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             ctype = guessed or "application/octet-stream"
 
         data = target.read_bytes()
-        self._send_bytes(200, data, ctype)
+        cache_hdr = "no-cache"
+        if rel == "index.html" and getattr(self.server, "require_auth", False) and self.app.api_token:
+            html_text = data.decode("utf-8", errors="replace")
+            meta_tag = f'  <meta name="vaultlink-token" content="{self.app.api_token}" />\n</head>'
+            if "</head>" in html_text:
+                html_text = html_text.replace("</head>", meta_tag, 1)
+            data = html_text.encode("utf-8")
+            cache_hdr = "no-store"
+        self._send_bytes(200, data, ctype, cache=cache_hdr)
 
     # ---------- GET Routes ----------
 
@@ -1632,16 +1609,6 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                     "games": self.app.build_games_summary(discover=do_discover),
                 },
             )
-            return
-
-        if path == "/api/profiles":
-            self._send_json(200, self.app.build_profiles_payload())
-            return
-
-        m_prof_prev = re.fullmatch(r"/api/profiles/(\d+)/preview", path)
-        if m_prof_prev:
-            profile_id = int(m_prof_prev.group(1))
-            self._send_json(200, self.app.preview_profile_switch(profile_id))
             return
 
         if path == "/api/status":
@@ -1889,42 +1856,6 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             overwrite = bool(body.get("overwrite", False))
             game_ids = body.get("game_ids")
             res = self.app.auto_configure_games(overwrite=overwrite, game_ids=game_ids)
-            self._send_json(200, res)
-            return
-
-        if path == "/api/profiles":
-            name = str(body.get("name") or "")
-            notes = str(body.get("notes") or "")
-            raw_clone = body.get("clone_from_id")
-            clone_from_id = int(raw_clone) if raw_clone not in (None, "") else None
-            blank = bool(body.get("blank", False))
-            activate = bool(body.get("activate", False))
-            auto_deploy = body.get("auto_deploy") if "auto_deploy" in body else None
-            auto_deploy_arg = bool(auto_deploy) if auto_deploy is not None else None
-            created = self.app.store.create_profile(
-                name=name,
-                notes=notes,
-                clone_from_id=clone_from_id,
-                blank=blank,
-                activate=activate,
-            )
-            if activate:
-                res = self.app._finalize_profile_activation(auto_deploy=auto_deploy_arg)
-                res["profile"] = res["active_profile"]
-                res["game_id"] = self.app.active_game_id
-                self._send_json(201, res)
-            else:
-                profiles_data = self.app.build_profiles_payload()
-                self._send_json(201, {"profile": created, **profiles_data})
-            return
-
-        m_prof_sel = re.fullmatch(r"/api/profiles/(\d+)/select", path)
-        if m_prof_sel:
-            profile_id = int(m_prof_sel.group(1))
-            auto_deploy = body.get("auto_deploy") if "auto_deploy" in body else None
-            auto_deploy_arg = bool(auto_deploy) if auto_deploy is not None else None
-            mode = str(body.get("mode") or "switch").strip().lower()
-            res = self.app.select_profile(profile_id, auto_deploy=auto_deploy_arg, mode=mode)
             self._send_json(200, res)
             return
 
@@ -2522,22 +2453,6 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
     # ---------- PATCH Routes ----------
 
     def _route_patch(self, path: str, _qs: dict[str, list[str]]) -> None:
-        m_prof = re.fullmatch(r"/api/profiles/(\d+)", path)
-        if m_prof:
-            profile_id = int(m_prof.group(1))
-            body = self._read_json_body()
-            updated = self.app.store.update_profile(
-                profile_id,
-                name=body["name"] if "name" in body else None,
-                notes=body["notes"] if "notes" in body else None,
-            )
-            if updated is None:
-                self._send_error_json(404, f"Profile #{profile_id} not found.")
-                return
-            profiles_data = self.app.build_profiles_payload()
-            self._send_json(200, {"profile": updated, **profiles_data})
-            return
-
         m = re.fullmatch(r"/api/mods/(\d+)", path)
         if not m:
             self._send_error_json(404, f"Unknown endpoint: {path}")
@@ -2603,37 +2518,6 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"deleted": deleted, "session_id": sid})
             return
 
-        m_prof = re.fullmatch(r"/api/profiles/(\d+)", path)
-        if m_prof:
-            profile_id = int(m_prof.group(1))
-            raw_ad = (qs.get("auto_deploy") or [None])[0]
-            auto_deploy_arg = (
-                parse_bool_param(raw_ad, default=False)
-                if raw_ad is not None and raw_ad.strip() != ""
-                else None
-            )
-            del_res = self.app.store.delete_profile(profile_id)
-            if del_res["was_active"]:
-                act = self.app._finalize_profile_activation(auto_deploy=auto_deploy_arg)
-                self._send_json(
-                    200,
-                    {
-                        **del_res,
-                        **act,
-                        "game_id": self.app.active_game_id,
-                    },
-                )
-            else:
-                profiles_data = self.app.build_profiles_payload()
-                self._send_json(
-                    200,
-                    {
-                        **del_res,
-                        **profiles_data,
-                    },
-                )
-            return
-
         m_mod = re.fullmatch(r"/api/mods/(\d+)", path)
         if m_mod:
             mod_id = int(m_mod.group(1))
@@ -2661,10 +2545,12 @@ def create_server(
     app: VaultLinkApp | None = None,
     *,
     write_runtime_file: bool = True,
+    require_auth: bool | None = None,
 ) -> tuple[VaultLinkServer, int]:
     """Bind a VaultLinkServer to (host, port), falling back to an available port on EADDRINUSE."""
     app_instance = app or VaultLinkApp()
     server_file = get_app_paths()["server_file"]
+    enforce_auth = write_runtime_file if require_auth is None else bool(require_auth)
 
     candidates: list[int] = [port]
     if port != 0:
@@ -2674,10 +2560,20 @@ def create_server(
     last_err: OSError | None = None
     for candidate_port in candidates:
         try:
-            server = VaultLinkServer((host, candidate_port), app_instance, server_file=server_file)
+            server = VaultLinkServer(
+                (host, candidate_port),
+                app_instance,
+                server_file=server_file,
+                require_auth=enforce_auth,
+            )
             actual_port = int(server.server_address[1])
             if write_runtime_file:
-                write_server_info(host, actual_port, server_file=server_file)
+                write_server_info(
+                    host,
+                    actual_port,
+                    server_file=server_file,
+                    token=app_instance.api_token if enforce_auth else "",
+                )
             return server, actual_port
         except OSError as exc:
             last_err = exc

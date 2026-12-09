@@ -55,6 +55,8 @@ PLUGIN_EXTS: set[str] = {".esp", ".esm", ".esl"}
 JUNK_NAMES: set[str] = {"__macosx", ".ds_store", "thumbs.db"}
 
 ARCHIVE_TOOL_NAMES: tuple[str, ...] = ("7z", "7zz", "bsdtar", "unrar", "unzip")
+MAX_EXTRACTED_BYTES: int = 25 * 1024 * 1024 * 1024  # 25 GiB decompression bomb limit
+MAX_EXTRACTED_FILES: int = 150_000  # Max extracted file entries limit
 
 
 class ArchiveError(Exception):
@@ -95,9 +97,17 @@ def _split_safe_rel_parts(raw_path: str) -> list[str]:
     return parts
 
 
-def _extract_zip(archive_path: Path, dest_dir: Path) -> None:
-    """Extract a .zip archive using stdlib zipfile with strict Zip-Slip protection."""
+def _extract_zip(
+    archive_path: Path,
+    dest_dir: Path,
+    *,
+    max_bytes: int = MAX_EXTRACTED_BYTES,
+    max_files: int = MAX_EXTRACTED_FILES,
+) -> None:
+    """Extract a .zip archive using stdlib zipfile with strict Zip-Slip and zip-bomb protection."""
     dest_root = dest_dir.resolve()
+    total_bytes = 0
+    total_files = 0
     try:
         with zipfile.ZipFile(archive_path, "r") as zf:
             for info in zf.infolist():
@@ -127,18 +137,42 @@ def _extract_zip(archive_path: Path, dest_dir: Path) -> None:
                     resolved_target.mkdir(parents=True, exist_ok=True)
                     continue
 
+                total_files += 1
+                if total_files > max_files:
+                    raise ArchiveError(
+                        f"Archive '{archive_path.name}' exceeds maximum safe file count ({max_files} files)."
+                    )
+
                 resolved_target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info, "r") as src, resolved_target.open("wb") as dst:
-                    shutil.copyfileobj(src, dst, length=1024 * 64)
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        if total_bytes > max_bytes:
+                            raise ArchiveError(
+                                f"Archive '{archive_path.name}' exceeds maximum safe extracted size ({max_bytes} bytes)."
+                            )
+                        dst.write(chunk)
     except ArchiveError:
+        _clean_dir(dest_dir)
         raise
     except (zipfile.BadZipFile, OSError) as exc:
         raise ArchiveError(f"Failed to extract ZIP archive '{archive_path.name}': {exc}") from exc
 
 
-def _extract_tar_stdlib(archive_path: Path, dest_dir: Path) -> None:
-    """Extract standard tar/tar.gz/tar.bz2/tar.xz archives safely via stdlib tarfile."""
+def _extract_tar_stdlib(
+    archive_path: Path,
+    dest_dir: Path,
+    *,
+    max_bytes: int = MAX_EXTRACTED_BYTES,
+    max_files: int = MAX_EXTRACTED_FILES,
+) -> None:
+    """Extract standard tar/tar.gz/tar.bz2/tar.xz archives safely with size/count caps."""
     dest_root = dest_dir.resolve()
+    total_bytes = 0
+    total_files = 0
     try:
         with tarfile.open(archive_path, "r:*") as tf:
             for member in tf.getmembers():
@@ -154,12 +188,27 @@ def _extract_tar_stdlib(archive_path: Path, dest_dir: Path) -> None:
                 if member.isdir():
                     resolved_target.mkdir(parents=True, exist_ok=True)
                 elif member.isfile():
+                    total_files += 1
+                    if total_files > max_files:
+                        raise ArchiveError(
+                            f"Archive '{archive_path.name}' exceeds maximum safe file count ({max_files} files)."
+                        )
                     resolved_target.parent.mkdir(parents=True, exist_ok=True)
                     src = tf.extractfile(member)
                     if src is not None:
                         with src, resolved_target.open("wb") as dst:
-                            shutil.copyfileobj(src, dst, length=1024 * 64)
+                            while True:
+                                chunk = src.read(65536)
+                                if not chunk:
+                                    break
+                                total_bytes += len(chunk)
+                                if total_bytes > max_bytes:
+                                    raise ArchiveError(
+                                        f"Archive '{archive_path.name}' exceeds maximum safe extracted size ({max_bytes} bytes)."
+                                    )
+                                dst.write(chunk)
     except ArchiveError:
+        _clean_dir(dest_dir)
         raise
     except (tarfile.TarError, OSError) as exc:
         raise ArchiveError(f"Failed to extract TAR archive '{archive_path.name}': {exc}") from exc
@@ -183,9 +232,16 @@ def _run_cli_tool(cmd: list[str]) -> tuple[bool, str]:
     return False, detail
 
 
-def _sanitize_extracted_tree(dest_dir: Path) -> None:
-    """Verify no symlinks or files escape dest_dir; remove any unsafe symlinks."""
+def _sanitize_extracted_tree(
+    dest_dir: Path,
+    *,
+    max_bytes: int = MAX_EXTRACTED_BYTES,
+    max_files: int = MAX_EXTRACTED_FILES,
+) -> None:
+    """Verify no symlinks or files escape dest_dir and enforce extracted size/file-count caps."""
     dest_root = dest_dir.resolve()
+    total_bytes = 0
+    total_files = 0
     for root, dirs, files in os.walk(dest_root, topdown=True, followlinks=False):
         root_path = Path(root)
 
@@ -247,6 +303,17 @@ def _sanitize_extracted_tree(dest_dir: Path) -> None:
                 except OSError:
                     pass
                 raise ArchiveError(f"Extracted file escapes destination: {entry}")
+            total_files += 1
+            if total_files > max_files:
+                _clean_dir(dest_dir)
+                raise ArchiveError(f"Extracted archive exceeds maximum safe file count ({max_files} files).")
+            try:
+                total_bytes += entry.stat().st_size
+            except OSError:
+                pass
+            if total_bytes > max_bytes:
+                _clean_dir(dest_dir)
+                raise ArchiveError(f"Extracted archive exceeds maximum safe size ({max_bytes} bytes).")
 
 
 def _clean_dir(dest_dir: Path) -> None:

@@ -1,4 +1,4 @@
-"""Comprehensive tests for per-game Profile Switcher and multi-game Bethesda polish."""
+"""Comprehensive tests for multi-game Bethesda polish and auto-configuration."""
 
 from __future__ import annotations
 
@@ -122,74 +122,7 @@ class TestProfilesAndPolish(unittest.TestCase):
             staged_tuples.append((rel, rel.lower(), len(content)))
         return store.create_mod(name=name, staging_path=str(stage), files=staged_tuples)
 
-    def test_profile_store_isolation_clone_blank_rename_delete(self) -> None:
-        store = StateStore(game_id="fallout4")
-        profiles = store.list_profiles()
-        self.assertEqual(len(profiles), 1)
-        self.assertEqual(profiles[0]["name"], "Default")
-        self.assertTrue(profiles[0]["is_active"])
-        default_id = profiles[0]["id"]
-
-        mod_a = self._stage_mod(store, "Mod A", {"textures/a.dds": b"A", "ModA.esp": b"A"})
-        mod_b = self._stage_mod(store, "Mod B", {"textures/a.dds": b"B", "ModB.esp": b"B"})
-        store.set_file_override("textures/a.dds", mod_a["id"])
-        store.save_plugin_order(
-            [
-                {"filename": "Fallout4.esm", "enabled": True},
-                {"filename": "ModA.esp", "enabled": True},
-                {"filename": "ModB.esp", "enabled": False},
-            ]
-        )
-
-        # Clone Default -> Hardcore (captures live enabled/override/plugin state)
-        hardcore = store.create_profile(name="Hardcore", notes="Survival playthrough", activate=True)
-        self.assertEqual(hardcore["name"], "Hardcore")
-        self.assertTrue(hardcore["is_active"])
-        self.assertEqual(hardcore["enabled_mods_count"], 2)
-
-        # Modify Hardcore: disable Mod B, clear override, install brand-new Mod C
-        store.update_mod(mod_b["id"], enabled=False)
-        store.clear_all_file_overrides()
-        mod_c = self._stage_mod(store, "Mod C", {"textures/c.dds": b"C"})
-
-        # Create blank profile (all mods disabled)
-        blank = store.create_profile(name="Vanilla+", blank=True, activate=False)
-        self.assertEqual(blank["enabled_mods_count"], 0)
-
-        # Switch back to Default: Mod B re-enabled, override restored, Mod C defaults to disabled!
-        store.switch_profile(default_id)
-        mods_in_default = {m["id"]: m for m in store.list_mods()}
-        self.assertEqual(mods_in_default[mod_a["id"]]["enabled"], 1)
-        self.assertEqual(mods_in_default[mod_b["id"]]["enabled"], 1)
-        self.assertEqual(mods_in_default[mod_c["id"]]["enabled"], 0)
-        self.assertEqual(store.list_file_overrides(), {"textures/a.dds": mod_a["id"]})
-
-        # Switch to Hardcore: Mod B disabled, Mod C enabled, override absent
-        store.switch_profile(hardcore["id"])
-        mods_in_hardcore = {m["id"]: m for m in store.list_mods()}
-        self.assertEqual(mods_in_hardcore[mod_b["id"]]["enabled"], 0)
-        self.assertEqual(mods_in_hardcore[mod_c["id"]]["enabled"], 1)
-        self.assertEqual(store.list_file_overrides(), {})
-
-        # Case-insensitive duplicate name rejection
-        with self.assertRaises(ValueError):
-            store.create_profile(name="default")
-        with self.assertRaises(ValueError):
-            store.update_profile(hardcore["id"], name="DEFAULT")
-
-        # Rename & delete active profile falls back to Default
-        renamed = store.update_profile(hardcore["id"], name="Survival", notes="Updated")
-        self.assertEqual(renamed["name"], "Survival")
-        del_res = store.delete_profile(hardcore["id"])
-        self.assertTrue(del_res["was_active"])
-        self.assertEqual(del_res["active_profile"]["id"], default_id)
-
-        # Delete blank, then deleting last remaining profile must fail
-        store.delete_profile(blank["id"])
-        with self.assertRaises(ValueError):
-            store.delete_profile(default_id)
-
-    def test_http_profiles_api_plugin_preservation_and_per_game_isolation(self) -> None:
+    def test_http_auto_configure_games_and_per_game_isolation(self) -> None:
         fo4_dir, fo4_pfx = self._make_game_fixture("fallout4", (1, 10, 984, 0))
         _make_tes4_plugin(fo4_dir / "Data" / "Fallout4.esm", flags=0x0001)
 
@@ -204,63 +137,22 @@ class TestProfilesAndPolish(unittest.TestCase):
         try:
             base = f"http://127.0.0.1:{port}"
 
-            # Deploy under Default so Alpha.esp is on disk
+            # Deploy under Fallout 4 so Alpha.esp is on disk
             code, _ = _http_json(f"{base}/api/deploy", method="POST", body={"ignore_missing_dependencies": True})
             self.assertEqual(code, 200)
+            self.assertTrue((fo4_dir / "Data" / "Alpha.esp").exists())
 
-            # Create a Blank profile "Clean" and activate WITHOUT deploying
-            code, created = _http_json(
-                f"{base}/api/profiles",
-                method="POST",
-                body={"name": "Clean", "blank": True, "activate": True, "auto_deploy": False},
-            )
-            self.assertEqual(code, 201)
-            self.assertEqual(created["active_profile"]["name"], "Clean")
-            self.assertTrue(created["needs_deploy"])
-
-            # Save a custom disabled plugin order in Default, switch to Clean without deploying,
-            # call GET /api/plugins (must NOT overwrite Clean's empty plugin_order while needs_deploy=True)
-            default_id = next(p["id"] for p in created["profiles"] if p["name"] == "Default")
-            clean_id = created["active_profile"]["id"]
-            code, _ = _http_json(f"{base}/api/plugins")
-            self.assertEqual(code, 200)
-
-            # Switch to Clean with auto_deploy=True -> removes Alpha.esp cleanly
-            code, sw = _http_json(
-                f"{base}/api/profiles/{default_id}/select",
-                method="POST",
-                body={"auto_deploy": False},
-            )
-            self.assertEqual(code, 200)
-            self.assertEqual(sw["active_profile"]["id"], default_id)
-
-            code, sw2 = _http_json(
-                f"{base}/api/profiles/{clean_id}/select",
-                method="POST",
-                body={"auto_deploy": True},
-            )
-            self.assertEqual(code, 200)
-            self.assertFalse(sw2["needs_deploy"])
-            self.assertFalse((fo4_dir / "Data" / "Alpha.esp").exists())
-
-            # Rename via PATCH
-            code, patched = _http_json(
-                f"{base}/api/profiles/{clean_id}",
-                method="PATCH",
-                body={"name": "Vanilla Clean", "notes": "Zero mods"},
-            )
-            self.assertEqual(code, 200)
-            self.assertEqual(patched["profile"]["name"], "Vanilla Clean")
-
-            # Switch game to Skyrim SE -> independent Default profile only
+            # Switch game to Skyrim SE -> isolated mod store without touching Fallout 4 mods
             code, sse = _http_json(
                 f"{base}/api/games/select",
                 method="POST",
                 body={"game_id": "skyrimse"},
             )
             self.assertEqual(code, 200)
-            self.assertEqual(len(sse["profiles"]), 1)
-            self.assertEqual(sse["active_profile"]["name"], "Default")
+            self.assertEqual(sse["active_game"], "skyrimse")
+            self.assertEqual(sse["mods_count"], 0)
+            self.assertNotIn("profiles", sse)
+            self.assertTrue((fo4_dir / "Data" / "Alpha.esp").exists())
 
             # POST /api/games/auto-configure endpoint works cleanly
             with mock.patch("f04mm.server.discover_all_games", return_value={}):
@@ -358,100 +250,6 @@ class TestProfilesAndPolish(unittest.TestCase):
         self.assertTrue(fix["results"]["plugins_txt"]["fixed"])
         self.assertFalse((sf_appdata / "plugins.txt").exists())
         self.assertTrue((sf_appdata / "Plugins.txt").is_file())
-
-    def test_safe_profile_switch_preview_merge_and_unmanaged_preservation(self) -> None:
-        fnv_dir, fnv_pfx = self._make_game_fixture("newvegas", (1, 4, 0, 525))
-        _make_tes4_plugin(fnv_dir / "Data" / "FalloutNV.esm", flags=0x0001)
-        # Pre-existing manually installed plugin in Data/ (must NEVER be wiped on profile switch!)
-        manual_esp = fnv_dir / "Data" / "ManuallyInstalled.esp"
-        _make_tes4_plugin(manual_esp, flags=0, masters=["FalloutNV.esm"])
-
-        app = VaultLinkApp()
-        app.switch_game("newvegas")
-        app.config_mgr.update(install_path=str(fnv_dir), proton_prefix=str(fnv_pfx))
-
-        mod_a = self._stage_mod(app.store, "NVAC", {"ModA.esp": b"TES4" + b"\x00" * 20})
-        _make_tes4_plugin(Path(mod_a["staging_path"]) / "ModA.esp", flags=0, masters=["FalloutNV.esm"])
-        mod_b = self._stage_mod(app.store, "Weapon Retexture", {"textures/w.dds": b"DDS"})
-
-        server, port = create_server(host="127.0.0.1", port=0, app=app, write_runtime_file=False)
-        t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
-        t.start()
-        try:
-            base = f"http://127.0.0.1:{port}"
-            code, _ = _http_json(f"{base}/api/deploy", method="POST", body={"ignore_missing_dependencies": True})
-            self.assertEqual(code, 200)
-
-            # Create a Clean Slate profile WITHOUT activating yet
-            code, created = _http_json(
-                f"{base}/api/profiles",
-                method="POST",
-                body={"name": "Clean Slate", "blank": True, "activate": False},
-            )
-            self.assertEqual(code, 201)
-            clean_id = created["profile"]["id"]
-            default_id = next(p["id"] for p in created["profiles"] if p["name"] == "Default")
-
-            # Preview switching Default -> Clean Slate: shows exact diff + unmanaged Data/ plugin untouched
-            code, prev = _http_json(f"{base}/api/profiles/{clean_id}/preview")
-            self.assertEqual(code, 200)
-            self.assertTrue(prev["staging_untouched"])
-            self.assertEqual(prev["total_staged_mods"], 2)
-            self.assertEqual(len(prev["to_disable"]), 2)
-            self.assertEqual(prev["unmanaged_data_plugins"], ["ManuallyInstalled.esp"])
-
-            # Switch using mode="merge_keep_enabled" -> ZERO currently active mods get disabled!
-            code, merged = _http_json(
-                f"{base}/api/profiles/{clean_id}/select",
-                method="POST",
-                body={"mode": "merge_keep_enabled", "auto_deploy": True},
-            )
-            self.assertEqual(code, 200)
-            self.assertEqual(merged["active_profile"]["id"], clean_id)
-            self.assertEqual(merged["previous_profile_id"], default_id)
-            self.assertEqual(merged["switch_summary"]["mode"], "merge_keep_enabled")
-            self.assertEqual(merged["switch_summary"]["enabled_removed"], 0)
-            self.assertEqual(merged["switch_summary"]["kept_enabled"], 2)
-            self.assertTrue(manual_esp.is_file())
-            self.assertTrue((fnv_dir / "Data" / "ModA.esp").exists())
-            self.assertTrue(Path(mod_a["staging_path"]).is_dir())
-            self.assertTrue(Path(mod_b["staging_path"]).is_dir())
-
-            # Create another blank profile and do a standard clean switch with auto_deploy=True:
-            # staged mods & manually installed Data/ plugin are STILL completely preserved!
-            code, c2 = _http_json(
-                f"{base}/api/profiles",
-                method="POST",
-                body={"name": "Vanilla Test", "blank": True, "activate": False},
-            )
-            self.assertEqual(code, 201)
-            van_id = c2["profile"]["id"]
-            code, sw_clean = _http_json(
-                f"{base}/api/profiles/{van_id}/select",
-                method="POST",
-                body={"mode": "switch", "auto_deploy": True},
-            )
-            self.assertEqual(code, 200)
-            self.assertEqual(sw_clean["switch_summary"]["enabled_removed"], 2)
-            self.assertEqual(sw_clean["switch_summary"]["staged_preserved_count"], 2)
-            self.assertTrue(manual_esp.is_file())
-            self.assertFalse((fnv_dir / "Data" / "ModA.esp").exists())
-            self.assertTrue(Path(mod_a["staging_path"]).is_dir())
-            self.assertTrue(Path(mod_b["staging_path"]).is_dir())
-
-            # Switch back to Default -> restores all mods cleanly!
-            code, back = _http_json(
-                f"{base}/api/profiles/{default_id}/select",
-                method="POST",
-                body={"mode": "switch", "auto_deploy": True},
-            )
-            self.assertEqual(code, 200)
-            self.assertTrue((fnv_dir / "Data" / "ModA.esp").exists())
-            self.assertTrue(manual_esp.is_file())
-        finally:
-            server.shutdown()
-            t.join(timeout=2.0)
-            server.server_close()
 
     def test_complete_fnv_fo3_skyrim_starfield_diagnostics_bsa_4gb_and_display(self) -> None:
         mgr = ConfigManager()

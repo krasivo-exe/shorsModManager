@@ -10,6 +10,7 @@ import signal
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -54,10 +55,14 @@ def forward_nxm_to_running_server(uri: str) -> tuple[bool, int, str]:
 
     endpoint = f"http://{host}:{int(port)}/api/nexus/nxm"
     payload = json.dumps({"uri": uri}).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    token = str(info.get("token") or "").strip()
+    if token:
+        headers["X-VaultLink-Token"] = token
     req = urllib.request.Request(
         endpoint,
         data=payload,
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
@@ -228,6 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     desired_port = args.port if args.port is not None else int(app.config_mgr.get().port or 8476)
     server, actual_port = create_server(host=args.host, port=desired_port, app=app)
     url = f"http://{args.host}:{actual_port}"
+    launch_url = f"{url}/?token={urllib.parse.quote(app.api_token)}" if app.api_token else url
 
     def _queue_startup_nxm() -> None:
         if not args.nxm:
@@ -250,6 +256,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.headless or args.browser:
         print(f"{APP_DISPLAY_NAME} v{APP_VERSION}")
         print(f"Listening on {url}")
+        if args.headless:
+            print(f"Authenticated UI URL: {launch_url}")
         print("Press Ctrl+C to stop.")
 
         def _shutdown_handler(signum: int, _frame: Any) -> None:
@@ -263,9 +271,9 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.browser:
             if has_gui_display():
-                open_external_url(url)
+                open_external_url(launch_url)
             else:
-                print(f"No GUI display detected; open {url} manually.")
+                print(f"No GUI display detected; open {launch_url} manually.")
 
         _queue_startup_nxm()
 
@@ -294,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         backend_used = run_desktop_window(
-            url,
+            launch_url,
             title=APP_DISPLAY_NAME,
             preferred_backend=args.backend,
             devtools=args.devtools,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -194,16 +195,39 @@ def sanitize_request_url(url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, encoded_path, encoded_query, parts.fragment))
 
 
+def _validate_download_url(url: str) -> str:
+    """Enforce HTTPS-only external download URLs and block SSRF to loopback/private/link-local hosts."""
+    cleaned = sanitize_request_url(url)
+    parts = urllib.parse.urlsplit(cleaned)
+    if parts.scheme.lower() != "https":
+        raise ValueError(f"Refused non-HTTPS download URL: {cleaned!r}")
+    host = (parts.hostname or "").strip().lower()
+    if not host:
+        raise ValueError(f"Download URL is missing a hostname: {cleaned!r}")
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".localhost"):
+        raise ValueError(f"Refused loopback download URL: {cleaned!r}")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (
+        ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_unspecified
+    ):
+        raise ValueError(f"Refused non-public IP download URL: {cleaned!r}")
+    return cleaned
+
+
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Sanitize spaces/special chars in CDN redirect Location URLs before following."""
+    """Sanitize spaces/special chars and enforce HTTPS-only public hosts across redirects."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return super().redirect_request(req, fp, code, msg, headers, sanitize_request_url(newurl))
+        validated = _validate_download_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, validated)
 
 
 def open_download_url(url: str, *, headers: dict[str, str] | None = None, timeout: float = 60.0):
-    """Open a download URL safely, encoding spaces in both initial URL and any redirects."""
-    safe_url = sanitize_request_url(url)
+    """Open an HTTPS download URL safely, encoding spaces and validating any redirects."""
+    safe_url = _validate_download_url(url)
     req = urllib.request.Request(
         safe_url,
         headers=headers
