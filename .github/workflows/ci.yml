@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -t . -v
+
+  shell-and-packaging:
+    name: Shell & Archive Sanity Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate shell scripts syntax
+        run: |
+          bash -n install.sh
+          bash -n install_desktop.sh
+
+      - name: Verify release archive builds cleanly
+        run: |
+          mkdir -p dist/shors-mod-manager
+          cp -R f04mm dist/shors-mod-manager/f04mm
+          find dist/shors-mod-manager -name '__pycache__' -exec rm -rf {} +
+          cp f04mm.py install_desktop.sh README.md LICENSE dist/shors-mod-manager/
+          tar -czf dist/shors-mod-manager.tar.gz -C dist shors-mod-manager
+          tar -tzf dist/shors-mod-manager.tar.gz | head -n 40

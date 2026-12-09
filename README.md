@@ -1,0 +1,98 @@
+# VaultLink — Fallout 4 Mod Manager for Linux
+
+A **standalone Linux desktop** Fallout 4 mod manager built specifically for Steam Proton, Flatpak Steam, Wine/Lutris, and SteamOS — independent of your web browser, with zero pip dependencies required.
+
+## Why VaultLink?
+Vortex runs through Wine/Proton and frequently breaks on Linux with broken symlinks, case-sensitivity bugs, missing `compatdata` detection, and flaky `nxm://` protocol handling. VaultLink runs natively on Linux inside its own standalone GTK/WebKit desktop window (completely independent of your browser) and handles every Linux/Proton quirk automatically.
+
+## Features
+- **Standalone Native Desktop Window**: Opens in its own OS window with its own icon, taskbar entry, and lifecycle (closing the window cleanly stops the app). External Nexus links automatically open in your system browser so your Nexus login & `nxm://` downloads work seamlessly.
+- **Install Location & Proton Prefix Management**: Auto-discovers Fallout 4 across native Steam, Flatpak Steam, Snap Steam, and custom `libraryfolders.vdf` libraries — or lets you browse/enter your install path and stores it persistently (`~/.config/f04mm/config.json`).
+- **9-Point Linux Modding Readiness Checker & One-Click Auto-Fixer**:
+  - Verifies `Fallout4.exe`, `Data/`, and game edition (Pre-Next-Gen `1.10.163` vs Next-Gen `1.10.980+`).
+  - Locates and creates Proton prefix config directories (`compatdata/377160/pfx/...`).
+  - Patches `Fallout4Custom.ini` (`[Archive]` `bInvalidateOlderFiles=1`, `sResourceDataDirsFinal=`) and `Fallout4Prefs.ini` (`[Launcher]` `bEnableFileSelection=1`) with automatic timestamped backups while preserving comments and custom settings.
+  - Creates and manages `AppData/Local/Fallout4/plugins.txt` & `loadorder.txt` with optional **Read-Only lock** so Fallout 4 under Proton doesn't reset your load order.
+  - Detects & merges Linux **case-colliding directories** (`Textures/` vs `textures/`, `Meshes/` vs `meshes/`, etc.).
+  - Checks F4SE (`f4se_loader.exe`), deployment filesystem compatibility, and `nxm://` protocol registration.
+- **Nexus Mods Integration (Free & Premium Accounts)**:
+  - Log in securely with your **Nexus Personal API Key** (shows username, Premium/Free status, and live hourly/daily API rate limits).
+  - Paste any **Nexus Mod URL**, **Mod ID**, or **`nxm://` URI** to inspect mod details and categorized files.
+  - **Premium accounts**: One-click direct downloads right inside VaultLink.
+  - **Free accounts**: One-click "Download via Nexus (NXM)" opens the exact file page in your browser, where clicking **Slow Download** triggers VaultLink's registered Linux `nxm://` handler to download automatically — or drag-and-drop manually downloaded archives directly into the window.
+- **Smart Archive Extraction & Full FOMOD Installer Wizard**:
+  - Supports `.zip` (built-in) plus `.7z`, `.rar`, `.tar.*` via `bsdtar`, `7z`, or `unrar`.
+  - Automatically detects and unwraps `Data/` and wrapper folders.
+  - Full interactive multi-step **FOMOD `ModuleConfig.xml` Wizard** with preview images, descriptions, selection validation, and conditional flag installs.
+- **Safe Staging, Case-Insensitive Deployment & Conflict Resolution**:
+  - Keeps every mod isolated in its own staging folder.
+  - Deploys via **Symlinks** (cross-filesystem friendly for `/mnt` Steam libraries), **Hardlinks**, or **Copy**.
+  - Matches existing casing inside `Data/` so Linux never ends up with duplicate `Textures`/`textures` folders.
+  - Automatically backs up any overwritten vanilla files and restores them cleanly on uninstall or purge.
+- **Plugin Load Order Manager**:
+  - Reads binary `TES4` headers directly from `.esm`/`.esl`/`.esp` files to detect Master flags, ESL light-plugin flags, and required `MAST` dependencies (warning on missing masters and tracking the 254 full-plugin limit).
+
+## Quick Start
+
+### One-Line Linux Install (`curl`)
+```bash
+curl -fsSL https://raw.githubusercontent.com/krasivo-exe/shorsModManager/main/install.sh | bash
+```
+Or, once a GitHub Release is published:
+```bash
+curl -fsSL https://github.com/krasivo-exe/shorsModManager/releases/latest/download/install.sh | bash
+```
+To uninstall later (your mods, downloads, and `~/.config/f04mm` settings are preserved):
+```bash
+curl -fsSL https://raw.githubusercontent.com/krasivo-exe/shorsModManager/main/install.sh | bash -s -- --uninstall
+```
+
+### Requirements
+- Linux with **Python 3.10+** (pure stdlib backend — zero `pip` packages required)
+- Native WebView runtime for the standalone window (already pre-installed on most Linux Mint / Ubuntu desktops; if missing, install with one command):
+  - **Arch / EndeavourOS / CachyOS / Manjaro**: `sudo pacman -S python-gobject webkit2gtk-4.1 7zip unrar xdg-utils desktop-file-utils`
+  - **Linux Mint 22 / Ubuntu 24.04 / Debian**: `sudo apt install python3-gi gir1.2-webkit2-4.1 p7zip-full`
+  - **Linux Mint 21 / Ubuntu 22.04**: `sudo apt install python3-gi gir1.2-webkit2-4.0 p7zip-full`
+  - **Fedora**: `sudo dnf install python3-gobject webkit2gtk4.1 p7zip p7zip-plugins`
+  - *(Also automatically supports GTK4/WebKit 6.0, `pywebview`, or PyQt6/PySide6 WebEngine if installed.)*
+- Optional for `.7z` / `.rar` archives: `7zip` (`7z`), `unrar`, or `bsdtar` (`libarchive`) — `.zip` works out of the box.
+
+### Launch the Standalone Desktop App
+```bash
+./f04mm.py
+```
+*(On some NVIDIA driver setups, if the WebKit window renders blank, run `./f04mm.py --software-render`.)*
+
+### Optional: Install Application Menu Launcher & `nxm://` Handler
+```bash
+./install_desktop.sh
+```
+Or register the `nxm://` handler directly from inside the app (**Setup & Health** → **Register `nxm://` Handler**) or via CLI:
+```bash
+./f04mm.py --register-nxm
+```
+
+### CLI Options
+```bash
+./f04mm.py --help
+./f04mm.py --check                # Run Fallout 4 modding health checks & detect desktop backends
+./f04mm.py --software-render      # Disable WebKit GPU compositing (NVIDIA fallback)
+./f04mm.py --devtools             # Enable WebView inspector inside the desktop window
+./f04mm.py --browser              # Open in your default web browser instead of standalone window
+./f04mm.py --headless             # Run local backend only without opening any window
+./f04mm.py --nxm "nxm://..."      # Forward an NXM link to the running app
+```
+
+## Connecting Your Nexus Mods Account
+1. Open the **Nexus Mods** tab in VaultLink.
+2. Click **Get Personal API Key** (opens `https://www.nexusmods.com/users/myaccount?tab=api` in your browser).
+3. Scroll to **Personal API Key**, click **Request an API Key** (if not generated yet), copy it, and paste it into VaultLink.
+4. Click **Sign In**. Your key is stored locally in `~/.config/f04mm/config.json` with `0600` (user-only) permissions.
+
+## Running the Automated Tests
+```bash
+python3 -m unittest discover -s tests -t . -v
+```
+
+## License
+Released under the [MIT License](LICENSE).

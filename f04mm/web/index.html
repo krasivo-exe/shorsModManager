@@ -1,0 +1,1009 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VaultLink — Fallout 4 Mod Manager for Linux</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Ccircle cx='16' cy='16' r='11' fill='none' stroke='%2334d399' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='4.2' fill='none' stroke='%23f59e0b' stroke-width='2'/%3E%3Cpath d='M16 5v4M16 23v4M5 16h4M23 16h4' stroke='%2334d399' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar" aria-label="Primary Navigation">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+            <rect x="1.5" y="1.5" width="33" height="33" rx="8" fill="#151b23" stroke="#2a3545" stroke-width="1.5"/>
+            <circle cx="18" cy="18" r="10.5" stroke="#34d399" stroke-width="2" stroke-dasharray="4.5 2.5"/>
+            <circle cx="18" cy="18" r="5" stroke="#f59e0b" stroke-width="2"/>
+            <circle cx="18" cy="18" r="1.8" fill="#34d399"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">VAULTLINK</div>
+          <div class="brand-sub">FO4 Linux <span id="app-version" class="mono">v1.0.0</span></div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-tab="setup" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+          </span>
+          <span class="nav-label">Setup &amp; Health</span>
+          <span class="nav-badge" id="badge-setup">--</span>
+        </button>
+
+        <button class="nav-item" data-tab="mods" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+              <path d="M2 17l10 5 10-5"/>
+              <path d="M2 12l10 5 10-5"/>
+            </svg>
+          </span>
+          <span class="nav-label">Mods</span>
+          <span class="nav-badge mono" id="badge-mods">0</span>
+        </button>
+
+        <button class="nav-item" data-tab="nexus" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <path d="M2 12h20"/>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+            </svg>
+          </span>
+          <span class="nav-label">Nexus Mods</span>
+          <span class="nav-badge" id="badge-nexus">OFF</span>
+        </button>
+
+        <button class="nav-item" data-tab="downloads" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+          </span>
+          <span class="nav-label">Downloads</span>
+          <span class="nav-badge mono" id="badge-downloads">0</span>
+        </button>
+
+        <button class="nav-item" data-tab="plugins" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="8" y1="6" x2="21" y2="6"/>
+              <line x1="8" y1="12" x2="21" y2="12"/>
+              <line x1="8" y1="18" x2="21" y2="18"/>
+              <line x1="3" y1="6" x2="3.01" y2="6"/>
+              <line x1="3" y1="12" x2="3.01" y2="12"/>
+              <line x1="3" y1="18" x2="3.01" y2="18"/>
+            </svg>
+          </span>
+          <span class="nav-label">Plugins</span>
+          <span class="nav-badge mono" id="badge-plugins">0</span>
+        </button>
+
+        <button class="nav-item" data-tab="settings" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </span>
+          <span class="nav-label">Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sys-stat-row">
+          <span class="sys-stat-label">Deploy Mode</span>
+          <span class="pill pill-muted mono" id="sidebar-deploy-method">symlink</span>
+        </div>
+        <div class="sys-stat-row">
+          <span class="sys-stat-label">Deployed Files</span>
+          <span class="mono" id="sidebar-deployed-count">0</span>
+        </div>
+        <div class="sys-stat-row">
+          <span class="sys-stat-label">Live Events</span>
+          <span class="sse-indicator" id="sse-indicator">
+            <span class="dot"></span>
+            <span class="sse-text">Connecting</span>
+          </span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="main-column">
+      <!-- Persistent Top Status Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="topbar-title">Setup &amp; Health</h1>
+          <span id="topbar-subtitle" class="topbar-subtitle">Fallout 4 Linux installation &amp; readiness diagnostics</span>
+        </div>
+        <div class="topbar-right">
+          <button id="pill-game-profile" class="status-pill status-muted mono hidden" type="button" title="Detected Fallout 4 runtime, DLCs, and Next-Gen Creation Club bundle">
+            <span id="pill-game-profile-text">FO4 --</span>
+          </button>
+
+          <button id="pill-install-status" class="status-pill status-warn" type="button" title="View Setup &amp; Health">
+            <span class="dot"></span>
+            <span id="pill-install-text">Checking...</span>
+          </button>
+
+          <button id="pill-nexus-status" class="status-pill status-muted" type="button" title="Manage Nexus Mods Account">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+              <circle cx="12" cy="7" r="4"/>
+            </svg>
+            <span id="pill-nexus-text">Connect Nexus</span>
+          </button>
+
+          <button id="btn-launch-f4se-top" class="btn btn-secondary" type="button" disabled title="Install F4SE in Setup &amp; Health first">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+              <polygon points="6 4 20 12 6 20 6 4"/>
+            </svg>
+            <span>Launch F4SE</span>
+          </button>
+
+          <button id="btn-top-deploy" class="btn btn-primary btn-deploy" type="button" title="Deploy enabled mods into Fallout 4 Data/">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+            </svg>
+            <span>Deploy Mods</span>
+            <span id="top-deploy-badge" class="deploy-dot hidden" aria-label="Changes pending"></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable Tab Content -->
+      <main class="main-content">
+
+        <!-- ================= TAB 1: SETUP & HEALTH ================= -->
+        <section id="tab-setup" class="tab-panel active" aria-labelledby="topbar-title">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Fallout 4 Installation &amp; Proton Prefix</h2>
+                <p class="muted">Point VaultLink to your Steam/Heroic Fallout 4 folder and Proton compatdata prefix.</p>
+              </div>
+              <div class="btn-group">
+                <button id="btn-discover" class="btn btn-secondary" type="button">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                  Auto-Discover
+                </button>
+              </div>
+            </div>
+
+            <div id="discover-results" class="discover-results hidden"></div>
+
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="setup-install-path">Fallout 4 Install Directory</label>
+                <div class="input-with-btn">
+                  <input id="setup-install-path" type="text" class="input mono" placeholder="/home/user/.local/share/Steam/steamapps/common/Fallout 4" />
+                  <button class="btn btn-secondary btn-browse" data-target="setup-install-path" data-mode="dir" data-title="Select Fallout 4 Install Directory" type="button">Browse</button>
+                </div>
+              </div>
+
+              <div class="form-field">
+                <label for="setup-proton-prefix">Proton / Wine Prefix <span class="muted">(optional if auto-resolved)</span></label>
+                <div class="input-with-btn">
+                  <input id="setup-proton-prefix" type="text" class="input mono" placeholder="/home/user/.local/share/Steam/steamapps/compatdata/377160/pfx" />
+                  <button class="btn btn-secondary btn-browse" data-target="setup-proton-prefix" data-mode="dir" data-title="Select Proton Prefix Directory" type="button">Browse</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card-footer-bar">
+              <div id="setup-game-meta" class="game-meta-strip"></div>
+              <button id="btn-setup-save-paths" class="btn btn-primary" type="button">Save Paths &amp; Re-Check</button>
+            </div>
+          </div>
+
+          <!-- F4SE Installer & Steam Proton Launch Panel -->
+          <div class="card" id="f4se-card">
+            <div class="card-header">
+              <div>
+                <div class="f4se-title-row">
+                  <h2>F4SE — Fallout 4 Script Extender</h2>
+                  <span id="f4se-status-badge" class="pill pill-muted">Checking...</span>
+                </div>
+                <p class="muted">Install F4SE into your Fallout 4 root directory and configure Steam Proton launching.</p>
+              </div>
+              <div class="btn-group">
+                <button id="btn-launch-f4se-card" class="btn btn-primary btn-sm hidden" type="button" title="Launch Fallout 4 via F4SE">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                    <polygon points="6 4 20 12 6 20 6 4"/>
+                  </svg>
+                  Launch via F4SE
+                </button>
+                <button id="btn-f4se-uninstall" class="btn btn-danger-outline btn-sm hidden" type="button">Uninstall F4SE</button>
+              </div>
+            </div>
+
+            <div id="f4se-mismatch-banner" class="alert-banner alert-err hidden">
+              <div class="alert-banner-body">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                  <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+                </svg>
+                <span id="f4se-mismatch-text"><strong>F4SE Runtime Mismatch:</strong> Installed F4SE DLL does not match your Fallout4.exe version.</span>
+              </div>
+            </div>
+
+            <div class="f4se-summary-grid" id="f4se-status-summary">
+              <div class="f4se-stat-box">
+                <span class="f4se-stat-label">Detected Fallout4.exe</span>
+                <div class="f4se-stat-value">
+                  <span id="f4se-game-runtime" class="mono">--</span>
+                  <span id="f4se-game-edition" class="pill pill-muted">Not Configured</span>
+                </div>
+              </div>
+              <div class="f4se-stat-box">
+                <span class="f4se-stat-label">Installed F4SE DLL(s)</span>
+                <div id="f4se-dlls-list" class="f4se-stat-value mono muted">None detected</div>
+              </div>
+              <div class="f4se-stat-box">
+                <span class="f4se-stat-label">Readiness</span>
+                <div id="f4se-readiness-pills" class="f4se-pills-row">
+                  <span class="pill pill-muted">Scripts --</span>
+                  <span class="pill pill-muted">Plugins/ --</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="f4se-install-section">
+              <div class="f4se-release-row">
+                <select id="f4se-release-select" class="input mono flex-1" aria-label="Select official F4SE release">
+                  <option value="">Click "Fetch Releases" to load F4SE versions...</option>
+                </select>
+                <button id="btn-f4se-fetch-releases" class="btn btn-secondary" type="button">Fetch Releases</button>
+                <button id="btn-f4se-install-official" class="btn btn-primary" type="button" disabled title="Click 'Fetch Releases' or sign in to Nexus Mods first">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="7 10 12 15 17 10"/>
+                    <line x1="12" y1="15" x2="12" y2="3"/>
+                  </svg>
+                  Auto-Install F4SE
+                </button>
+              </div>
+
+              <div class="f4se-options-row">
+                <label class="f4se-inline-check">
+                  <input id="f4se-install-enable-shim" type="checkbox" />
+                  <span>Also enable Steam Play shim</span>
+                </label>
+                <span id="f4se-releases-hint" class="muted small"></span>
+              </div>
+
+              <div id="f4se-action-notice" class="premium-notice-card hidden"></div>
+
+              <div class="f4se-secondary-actions">
+                <input id="f4se-file-input" type="file" class="hidden" accept=".7z,.zip,.rar,.tar,.gz,.tgz,.xz,.bz2,.zst" />
+                <button id="btn-f4se-upload-local" class="btn btn-secondary btn-sm" type="button">Install from Local .7z / .zip</button>
+                <button id="btn-f4se-browse-archive" class="btn btn-secondary btn-sm" type="button">Browse Archive on Disk</button>
+                <button id="btn-f4se-nexus-lookup" class="btn btn-secondary btn-sm" type="button">Lookup F4SE on Nexus (#42147)</button>
+                <a id="f4se-silverlock-link" class="btn btn-secondary btn-sm" href="https://f4se.silverlock.org/" target="_blank" rel="noopener noreferrer">f4se.silverlock.org ↗</a>
+              </div>
+            </div>
+
+            <div class="f4se-proton-section">
+              <div class="f4se-proton-header">
+                <h3>Steam Proton Launch Setup</h3>
+                <span id="f4se-shim-badge" class="pill pill-muted">Shim Inactive</span>
+              </div>
+
+              <label class="toggle-item" id="f4se-steam-shim-row">
+                <div>
+                  <strong>Launch F4SE via Steam Play (Swap <code class="mono">Fallout4Launcher.exe</code>)</strong>
+                  <p class="muted small">Replaces <code class="mono">Fallout4Launcher.exe</code> with <code class="mono">f4se_loader.exe</code> so Steam's Play button launches F4SE directly. Your original <code class="mono">Fallout4Launcher.exe</code> is safely backed up as <code class="mono">.vaultlink.bak</code> and restored on toggle-off.</p>
+                </div>
+                <span class="switch-row">
+                  <input id="f4se-steam-shim-toggle" type="checkbox" class="switch-input" />
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+
+              <div class="form-field">
+                <label for="f4se-launch-option-input">Alternative: Non-Destructive Steam Launch Option <span class="muted">(Steam → Fallout 4 → Properties → Launch Options)</span></label>
+                <div class="input-with-btn">
+                  <input id="f4se-launch-option-input" type="text" class="input mono" readonly value='eval $( echo "%command%" | sed "s/Fallout4Launcher.exe/f4se_loader.exe/" )' />
+                  <button id="btn-f4se-copy-launch" class="btn btn-secondary btn-sm" type="button">Copy</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Display & Resolution (Fallout4Prefs.ini) -->
+          <div class="card" id="display-settings-card">
+            <div class="card-header">
+              <div>
+                <div class="f4se-title-row">
+                  <h2>Display &amp; Resolution</h2>
+                  <span id="display-current-badge" class="pill pill-muted mono">--</span>
+                </div>
+                <p class="muted">Configure Fallout 4 resolution and fullscreen/borderless mode directly in <code class="mono">Fallout4Prefs.ini</code> (fixes quarter-screen launches).</p>
+              </div>
+              <div class="btn-group">
+                <button id="btn-display-use-native" class="btn btn-secondary btn-sm hidden" type="button" title="Fill in your Linux monitor's detected resolution">Use Monitor Native</button>
+                <button id="btn-display-refresh" class="btn btn-secondary btn-sm" type="button">Reload INI</button>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="display-preset">Resolution Preset</label>
+                <select id="display-preset" class="input">
+                  <option value="1920x1080">1920 × 1080 (1080p Full HD)</option>
+                  <option value="2560x1440">2560 × 1440 (1440p QHD)</option>
+                  <option value="3440x1440">3440 × 1440 (Ultrawide 21:9)</option>
+                  <option value="3840x2160">3840 × 2160 (4K UHD)</option>
+                  <option value="2560x1080">2560 × 1080 (Ultrawide 1080p)</option>
+                  <option value="1600x900">1600 × 900</option>
+                  <option value="1280x720">1280 × 720 (720p)</option>
+                  <option value="custom">Custom Resolution...</option>
+                </select>
+              </div>
+
+              <div class="form-field">
+                <label for="display-mode">Window Mode</label>
+                <select id="display-mode" class="input">
+                  <option value="fullscreen">Fullscreen (Recommended for HiDPI/4K)</option>
+                  <option value="borderless">Borderless Fullscreen</option>
+                  <option value="windowed">Windowed</option>
+                </select>
+              </div>
+
+              <div class="form-field">
+                <label for="display-width">Width (<code class="mono">iSize W</code>)</label>
+                <input id="display-width" type="number" class="input mono" min="640" max="15360" step="1" placeholder="1920" />
+              </div>
+
+              <div class="form-field">
+                <label for="display-height">Height (<code class="mono">iSize H</code>)</label>
+                <input id="display-height" type="number" class="input mono" min="480" max="8640" step="1" placeholder="1080" />
+              </div>
+            </div>
+
+            <div class="card-footer-bar">
+              <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+                <label class="checkbox-label" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                  <input id="display-vsync" type="checkbox" checked />
+                  <span>VSync (<code class="mono">iPresentInterval</code>)</span>
+                </label>
+                <span id="display-ini-path-hint" class="muted mono" style="font-size:12px;"></span>
+              </div>
+              <button id="btn-display-save" class="btn btn-primary" type="button">Save Display Settings</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Modding Readiness Checklist</h2>
+                <p class="muted" id="health-summary-subtitle">Verifying Fallout 4 executable, INI archive invalidation, Proton prefix, and Linux tools.</p>
+              </div>
+              <div class="btn-group">
+                <button id="btn-health-refresh" class="btn btn-secondary" type="button">Re-Scan</button>
+                <button id="btn-health-fix-all" class="btn btn-amber" type="button">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+                  </svg>
+                  Fix All Issues
+                </button>
+              </div>
+            </div>
+
+            <div class="health-progress-wrap">
+              <div class="health-progress-meta">
+                <span id="health-progress-label" class="mono">0 / 9 checks passing</span>
+                <div class="health-counts">
+                  <span class="pill pill-ok mono" id="health-ok-count">0 OK</span>
+                  <span class="pill pill-warn mono" id="health-warn-count">0 Warn</span>
+                  <span class="pill pill-err mono" id="health-err-count">0 Error</span>
+                </div>
+              </div>
+              <div class="progress-track">
+                <div id="health-progress-fill" class="progress-fill" style="width:0%"></div>
+              </div>
+            </div>
+
+            <div id="health-checklist" class="checklist"></div>
+
+            <details class="resolved-paths-details" id="resolved-paths-details">
+              <summary>Resolved Linux &amp; Proton Paths</summary>
+              <div id="resolved-paths-grid" class="kv-grid mono"></div>
+            </details>
+          </div>
+        </section>
+
+        <!-- ================= TAB 2: MODS ================= -->
+        <section id="tab-mods" class="tab-panel">
+          <div id="mods-deploy-banner" class="alert-banner alert-warn hidden">
+            <div class="alert-banner-body">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+              </svg>
+              <span><strong>Deployment needed:</strong> Your staged mod list or priority order has unapplied changes. Deploy to sync <code class="mono">Data/</code> and <code class="mono">plugins.txt</code>.</span>
+            </div>
+            <button id="btn-banner-deploy" class="btn btn-amber btn-sm" type="button">Deploy Now</button>
+          </div>
+
+          <div class="card">
+            <div class="toolbar">
+              <div class="toolbar-left">
+                <div class="search-box">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                  <input id="mods-search" type="search" class="input" placeholder="Search installed mods..." />
+                </div>
+                <div class="segmented" id="mods-filter-group">
+                  <button class="seg-btn active" data-filter="all" type="button">All</button>
+                  <button class="seg-btn" data-filter="enabled" type="button">Enabled</button>
+                  <button class="seg-btn" data-filter="disabled" type="button">Disabled</button>
+                  <button class="seg-btn" data-filter="conflicts" type="button">Conflicts</button>
+                </div>
+              </div>
+              <div class="toolbar-right">
+                <button id="btn-mods-check-deps" class="btn btn-secondary" type="button" title="Audit all enabled mods for missing plugin masters, F4SE, DLCs, and Nexus requirements">Check Dependencies</button>
+                <button id="btn-open-conflicts" class="btn btn-secondary" type="button">
+                  Conflicts <span id="mods-conflicts-badge" class="pill pill-muted mono">0</span>
+                </button>
+                <button id="btn-mods-purge" class="btn btn-danger-outline" type="button">Purge</button>
+                <button id="btn-mods-deploy" class="btn btn-primary" type="button">Deploy Mods</button>
+              </div>
+            </div>
+
+            <div class="table-hint muted">
+              Drag rows or use arrows to change priority. <strong>Higher priority (lower in the list)</strong> overwrites conflicting files from earlier mods.
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table" id="mods-table">
+                <thead>
+                  <tr>
+                    <th class="col-prio">Priority</th>
+                    <th class="col-toggle">Active</th>
+                    <th>Mod</th>
+                    <th class="col-files">Files</th>
+                    <th class="col-conflicts">Conflicts</th>
+                    <th class="col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="mods-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="mods-empty" class="empty-state hidden">
+              <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+              </svg>
+              <h3>No mods installed yet</h3>
+              <p class="muted">Fetch mods directly from Nexus Mods or drop local <code class="mono">.zip</code>, <code class="mono">.7z</code>, or <code class="mono">.rar</code> archives to install.</p>
+              <div class="btn-group">
+                <button class="btn btn-primary" data-jump-tab="nexus" type="button">Browse Nexus Mods</button>
+                <button class="btn btn-secondary" data-jump-tab="downloads" type="button">Import Local Archive</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= TAB 3: NEXUS MODS ================= -->
+        <section id="tab-nexus" class="tab-panel">
+          <!-- Account Panel -->
+          <div class="card" id="nexus-auth-card">
+            <div id="nexus-logged-out" class="nexus-auth-panel">
+              <div class="card-header">
+                <div>
+                  <h2>Connect Nexus Mods Account</h2>
+                  <p class="muted">Authenticate with your Personal API Key to browse Fallout 4 mods, inspect files, and download directly or via <code class="mono">nxm://</code> links.</p>
+                </div>
+                <a class="btn btn-secondary" href="https://www.nexusmods.com/users/myaccount?tab=api" target="_blank" rel="noopener noreferrer">
+                  Get Personal API Key ↗
+                </a>
+              </div>
+              <form id="nexus-login-form" class="inline-form">
+                <div class="input-with-btn flex-1">
+                  <input id="nexus-api-key-input" type="password" class="input mono" placeholder="Paste your Nexus Mods Personal API Key..." autocomplete="off" />
+                  <button id="btn-toggle-key-vis" class="btn btn-secondary" type="button" title="Show/Hide API key">Show</button>
+                </div>
+                <button id="btn-nexus-login" class="btn btn-primary" type="submit">Connect Account</button>
+              </form>
+            </div>
+
+            <div id="nexus-logged-in" class="nexus-account-bar hidden">
+              <div class="nexus-user-info">
+                <div class="avatar-circle" id="nexus-avatar-letter">N</div>
+                <div>
+                  <div class="nexus-user-name-row">
+                    <strong id="nexus-username">User</strong>
+                    <span id="nexus-tier-badge" class="pill">FREE</span>
+                  </div>
+                  <div class="muted small">
+                    API Key: <span id="nexus-masked-key" class="mono">****</span>
+                  </div>
+                </div>
+              </div>
+              <div class="nexus-rate-limits" id="nexus-rate-limits">
+                <div class="rl-item">
+                  <span class="rl-label">Hourly API</span>
+                  <span class="mono" id="rl-hourly">-- / --</span>
+                </div>
+                <div class="rl-item">
+                  <span class="rl-label">Daily API</span>
+                  <span class="mono" id="rl-daily">-- / --</span>
+                </div>
+              </div>
+              <button id="btn-nexus-logout" class="btn btn-danger-outline btn-sm" type="button">Disconnect</button>
+            </div>
+          </div>
+
+          <!-- Mod Lookup Bar -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Fetch Mod by URL, ID, or NXM Link</h2>
+                <p class="muted">Paste any Fallout 4 Nexus URL, numeric mod ID (e.g. <code class="mono">4598</code>), or an <code class="mono">nxm://</code> Mod Manager link.</p>
+              </div>
+            </div>
+            <form id="nexus-lookup-form" class="inline-form">
+              <input id="nexus-lookup-input" type="text" class="input mono flex-1" placeholder="https://www.nexusmods.com/fallout4/mods/4598  or  4598  or  nxm://fallout4/..." />
+              <button id="btn-nexus-lookup" class="btn btn-primary" type="submit">Fetch Mod</button>
+            </form>
+            <div id="nexus-lookup-result" class="nexus-lookup-result hidden"></div>
+          </div>
+
+          <!-- Trending Fallout 4 Mods -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Trending Fallout 4 Mods</h2>
+                <p class="muted">Popular community picks from Nexus Mods — click any mod to view files and install.</p>
+              </div>
+              <button id="btn-nexus-trending" class="btn btn-secondary" type="button">Refresh Trending</button>
+            </div>
+            <div id="nexus-trending-grid" class="trending-grid">
+              <div class="empty-inline muted">Connect your Nexus Mods API key and click <strong>Refresh Trending</strong> to browse trending Fallout 4 mods.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= TAB 4: DOWNLOADS & MANUAL IMPORT ================= -->
+        <section id="tab-downloads" class="tab-panel">
+          <!-- Drag & Drop Manual Upload Zone -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Manual Archive Import</h2>
+                <p class="muted">Drop a mod archive here or browse your disk to extract, inspect (with FOMOD wizard support), and install.</p>
+              </div>
+              <div id="archive-tools-strip" class="archive-tools-strip"></div>
+            </div>
+
+            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop mod archive or click to select file">
+              <input id="file-upload-input" type="file" class="hidden" accept=".zip,.7z,.rar,.fomod,.tar,.gz,.tgz,.xz,.bz2,.zst" />
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17 8 12 3 7 8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+              </div>
+              <div class="dropzone-title" id="dropzone-title">Drag &amp; drop mod archive here, or click to select</div>
+              <div class="dropzone-sub muted">Supports <code class="mono">.zip</code>, <code class="mono">.7z</code>, <code class="mono">.rar</code>, <code class="mono">.tar.*</code> — automatic Data/ layout &amp; FOMOD detection</div>
+              <div id="upload-progress-wrap" class="upload-progress-wrap hidden">
+                <div class="spinner"></div>
+                <span id="upload-progress-text" class="mono">Uploading &amp; analyzing archive...</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Active & Completed Download Queue -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Download Queue</h2>
+                <p class="muted">Live progress for Nexus Mods and <code class="mono">nxm://</code> downloads.</p>
+              </div>
+              <button id="btn-downloads-refresh" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+            </div>
+            <div id="downloads-queue-list" class="downloads-list"></div>
+          </div>
+
+          <!-- Local Downloads Scanner -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Local Downloads Folder</h2>
+                <p class="muted">Archives detected in your VaultLink downloads folder or watched folder, ready for 1-click install.</p>
+              </div>
+              <button id="btn-local-archives-refresh" class="btn btn-secondary btn-sm" type="button">Rescan Folder</button>
+            </div>
+            <div id="local-archives-list" class="local-archives-list"></div>
+          </div>
+        </section>
+
+        <!-- ================= TAB 5: PLUGINS (LOAD ORDER) ================= -->
+        <section id="tab-plugins" class="tab-panel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Plugin Load Order (<code class="mono">.esm</code> / <code class="mono">.esl</code> / <code class="mono">.esp</code>)</h2>
+                <p class="muted">Manage active plugins and write Fallout 4's <code class="mono">plugins.txt</code> and <code class="mono">loadorder.txt</code>.</p>
+              </div>
+              <div class="btn-group">
+                <button id="btn-plugins-loot-update" class="btn btn-secondary" type="button" title="Download latest community Fallout 4 LOOT masterlist">Update LOOT List</button>
+                <button id="btn-plugins-autosort" class="btn btn-amber" type="button" title="Auto-sort plugins using TES4 masters, LOOT rules, and FO4 heuristics">Auto-Sort Plugins</button>
+                <button id="btn-plugins-refresh" class="btn btn-secondary" type="button">Rescan Data/</button>
+                <button id="btn-plugins-save" class="btn btn-primary" type="button">Save Load Order</button>
+              </div>
+            </div>
+
+            <div class="plugin-stats-bar">
+              <div class="plugin-stat">
+                <span class="muted">Full Plugins (ESM/ESP)</span>
+                <span id="plugin-full-count" class="mono stat-val">0 / 254</span>
+              </div>
+              <div class="plugin-stat">
+                <span class="muted">Light Plugins (ESL / FE)</span>
+                <span id="plugin-light-count" class="mono stat-val">0</span>
+              </div>
+              <div class="plugin-stat">
+                <span class="muted">LOOT Masterlist</span>
+                <span id="plugins-loot-status" class="mono stat-path">Built-in + MAST</span>
+              </div>
+              <div class="plugin-stat flex-1">
+                <span class="muted">plugins.txt Path</span>
+                <span id="plugins-txt-path" class="mono stat-path">--</span>
+              </div>
+              <label class="switch-row" title="Sets chmod 444 on plugins.txt to prevent Fallout 4 from resetting your load order">
+                <input id="plugins-lock-toggle" type="checkbox" class="switch-input" />
+                <span class="switch-track"></span>
+                <span>Read-Only Lock</span>
+              </label>
+            </div>
+
+            <div id="plugins-unsaved-banner" class="alert-banner alert-warn hidden">
+              <div class="alert-banner-body">
+                <span>You have unsaved load order changes. Click <strong>Save Load Order</strong> to write <code class="mono">plugins.txt</code>.</span>
+              </div>
+              <button id="btn-plugins-banner-save" class="btn btn-amber btn-sm" type="button">Save Load Order</button>
+            </div>
+
+            <div id="plugins-warnings" class="plugins-warnings hidden"></div>
+            <div id="plugins-loot-notes" class="plugins-warnings hidden"></div>
+
+            <div class="table-wrap">
+              <table class="data-table" id="plugins-table">
+                <thead>
+                  <tr>
+                    <th class="col-order">Order</th>
+                    <th class="col-check">On</th>
+                    <th class="col-slot">Slot</th>
+                    <th>Plugin Filename</th>
+                    <th>Flags</th>
+                    <th>Owning Mod</th>
+                    <th class="col-size">Size</th>
+                  </tr>
+                </thead>
+                <tbody id="plugins-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="plugins-empty" class="empty-state hidden">
+              <h3>No plugins found in Data/</h3>
+              <p class="muted">Configure your Fallout 4 installation directory in Setup &amp; Health and deploy mods to manage plugins.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= TAB 6: SETTINGS ================= -->
+        <section id="tab-settings" class="tab-panel">
+          <form id="settings-form" class="settings-grid">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Paths &amp; Storage</h2>
+                  <p class="muted">Configure game installation, Proton prefix, staging, and download folders.</p>
+                </div>
+              </div>
+
+              <div class="form-stack">
+                <div class="form-field">
+                  <label for="cfg-install-path">Fallout 4 Install Path</label>
+                  <div class="input-with-btn">
+                    <input id="cfg-install-path" type="text" class="input mono" />
+                    <button class="btn btn-secondary btn-browse" data-target="cfg-install-path" data-mode="dir" data-title="Select Fallout 4 Install Path" type="button">Browse</button>
+                  </div>
+                </div>
+
+                <div class="form-field">
+                  <label for="cfg-proton-prefix">Proton Prefix Path</label>
+                  <div class="input-with-btn">
+                    <input id="cfg-proton-prefix" type="text" class="input mono" />
+                    <button class="btn btn-secondary btn-browse" data-target="cfg-proton-prefix" data-mode="dir" data-title="Select Proton Prefix" type="button">Browse</button>
+                  </div>
+                </div>
+
+                <div class="form-field">
+                  <label for="cfg-staging-dir">Staging Directory <span class="muted">(blank = XDG default)</span></label>
+                  <div class="input-with-btn">
+                    <input id="cfg-staging-dir" type="text" class="input mono" />
+                    <button class="btn btn-secondary btn-browse" data-target="cfg-staging-dir" data-mode="dir" data-title="Select Mod Staging Directory" type="button">Browse</button>
+                  </div>
+                  <div class="field-hint mono" id="cfg-staging-effective"></div>
+                </div>
+
+                <div class="form-field">
+                  <label for="cfg-downloads-dir">Downloads Directory <span class="muted">(blank = XDG default)</span></label>
+                  <div class="input-with-btn">
+                    <input id="cfg-downloads-dir" type="text" class="input mono" />
+                    <button class="btn btn-secondary btn-browse" data-target="cfg-downloads-dir" data-mode="dir" data-title="Select Downloads Directory" type="button">Browse</button>
+                  </div>
+                  <div class="field-hint mono" id="cfg-downloads-effective"></div>
+                </div>
+
+                <div class="form-field">
+                  <label for="cfg-watch-dir">Extra Watch Folder <span class="muted">(e.g. ~/Downloads for manual browser downloads)</span></label>
+                  <div class="input-with-btn">
+                    <input id="cfg-watch-dir" type="text" class="input mono" placeholder="/home/user/Downloads" />
+                    <button class="btn btn-secondary btn-browse" data-target="cfg-watch-dir" data-mode="dir" data-title="Select Watch Downloads Folder" type="button">Browse</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Deployment &amp; Linux Integration</h2>
+                  <p class="muted">Control how staged mod files are linked into Fallout 4's <code class="mono">Data/</code> directory.</p>
+                </div>
+              </div>
+
+              <div class="form-stack">
+                <div class="form-field">
+                  <label>Deployment Method</label>
+                  <div class="radio-cards" id="cfg-deploy-method-group">
+                    <label class="radio-card">
+                      <input type="radio" name="deploy_method" value="symlink" />
+                      <div>
+                        <strong>Symlink <span class="pill pill-ok">Recommended</span></strong>
+                        <p class="muted small">Zero extra disk space, works across separate drives/partitions, cleanly supported by Proton.</p>
+                      </div>
+                    </label>
+                    <label class="radio-card">
+                      <input type="radio" name="deploy_method" value="hardlink" />
+                      <div>
+                        <strong>Hardlink</strong>
+                        <p class="muted small">Zero extra disk space, requires staging and Fallout 4 on the same filesystem (falls back to symlink on EXDEV).</p>
+                      </div>
+                    </label>
+                    <label class="radio-card">
+                      <input type="radio" name="deploy_method" value="copy" />
+                      <div>
+                        <strong>Copy</strong>
+                        <p class="muted small">Full file copies into Data/. Uses extra disk space; maximum compatibility for unusual filesystems.</p>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="toggle-list">
+                  <label class="toggle-item">
+                    <div>
+                      <strong>Case Normalization</strong>
+                      <p class="muted small">Lowercases standard Bethesda folders (<code class="mono">textures/</code>, <code class="mono">meshes/</code>, etc.) to prevent duplicate folders on case-sensitive Linux filesystems.</p>
+                    </div>
+                    <span class="switch-row">
+                      <input id="cfg-normalize-case" type="checkbox" class="switch-input" />
+                      <span class="switch-track"></span>
+                    </span>
+                  </label>
+
+                  <label class="toggle-item">
+                    <div>
+                      <strong>Auto-Deploy on Changes</strong>
+                      <p class="muted small">Automatically deploy mods after installing, toggling, or reordering mods.</p>
+                    </div>
+                    <span class="switch-row">
+                      <input id="cfg-auto-deploy" type="checkbox" class="switch-input" />
+                      <span class="switch-track"></span>
+                    </span>
+                  </label>
+
+                  <label class="toggle-item">
+                    <div>
+                      <strong>Lock <code class="mono">plugins.txt</code> Read-Only</strong>
+                      <p class="muted small">Prevents Fallout 4 from wiping or disabling mod plugins when launched without Nexus/Creation Club sync.</p>
+                    </div>
+                    <span class="switch-row">
+                      <input id="cfg-lock-plugins" type="checkbox" class="switch-input" />
+                      <span class="switch-track"></span>
+                    </span>
+                  </label>
+                </div>
+
+                <div class="nxm-handler-box">
+                  <div>
+                    <strong>Linux <code class="mono">nxm://</code> Protocol Handler</strong>
+                    <p class="muted small" id="settings-nxm-status">Register VaultLink with your desktop environment so "Mod Manager Download" links on Nexus Mods open directly here.</p>
+                  </div>
+                  <button id="btn-register-nxm" class="btn btn-secondary" type="button">Register nxm:// Handler</button>
+                </div>
+              </div>
+
+              <div class="card-footer-bar">
+                <span class="muted small">Settings are stored in <code class="mono">~/.config/f04mm/config.json</code></span>
+                <button id="btn-settings-save" class="btn btn-primary" type="submit">Save Settings</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <!-- ================= MODAL 1: DIRECTORY & FILE BROWSER ================= -->
+  <div id="modal-fs" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-fs-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-fs-title">Browse Directory</h3>
+          <p class="muted small">Navigate your Linux filesystem or use the native desktop file picker.</p>
+        </div>
+        <button class="icon-btn modal-close" data-close-modal="modal-fs" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="fs-quick-links" class="quick-links"></div>
+        <div class="fs-path-bar">
+          <button id="btn-fs-up" class="btn btn-secondary btn-sm" type="button" title="Parent directory">↑ Up</button>
+          <input id="fs-path-input" type="text" class="input mono flex-1" />
+          <button id="btn-fs-go" class="btn btn-secondary btn-sm" type="button">Go</button>
+          <button id="btn-fs-native" class="btn btn-secondary btn-sm" type="button" title="Open native OS folder picker">System Picker</button>
+        </div>
+        <div id="fs-entries-list" class="fs-list"></div>
+      </div>
+      <div class="modal-footer">
+        <div id="fs-selected-preview" class="mono muted small truncate flex-1"></div>
+        <button class="btn btn-secondary" data-close-modal="modal-fs" type="button">Cancel</button>
+        <button id="btn-fs-select" class="btn btn-primary" type="button">Select This Directory</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL 2: MOD INSTALL & FOMOD WIZARD ================= -->
+  <div id="modal-install" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-install-title">
+    <div class="modal modal-xl">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-install-title">Install Mod</h3>
+          <p id="modal-install-subtitle" class="muted small"></p>
+        </div>
+        <button id="btn-install-close" class="icon-btn" type="button" aria-label="Cancel Installation">✕</button>
+      </div>
+      <div class="modal-body" id="install-modal-body">
+        <!-- Populated dynamically for Standard or FOMOD Wizard -->
+      </div>
+      <div class="modal-footer" id="install-modal-footer">
+        <!-- Populated dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL 3: CONFLICT INSPECTOR ================= -->
+  <div id="modal-conflicts" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-conflicts-title">
+    <div class="modal modal-xl">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-conflicts-title">File Conflict Inspector</h3>
+          <p class="muted small">Higher priority mods win by default. You can pin a specific winning mod for any individual file without creating rule cycles.</p>
+        </div>
+        <button class="icon-btn modal-close" data-close-modal="modal-conflicts" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="toolbar compact">
+          <div class="search-box flex-1">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input id="conflicts-search" type="search" class="input" placeholder="Filter by file path or mod name..." />
+          </div>
+          <div id="conflicts-active-filter" class="hidden"></div>
+          <button id="btn-conflicts-clear-overrides" class="btn btn-danger-outline btn-sm hidden" type="button">Reset All Overrides</button>
+        </div>
+        <div id="conflicts-list" class="conflicts-list"></div>
+      </div>
+      <div class="modal-footer">
+        <span id="conflicts-summary-text" class="muted small flex-1"></span>
+        <button class="btn btn-primary" data-close-modal="modal-conflicts" type="button">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL 4: MOD FILES & DETAILS ================= -->
+  <div id="modal-mod-files" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-mod-files-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-mod-files-title">Mod Details &amp; Staged Files</h3>
+          <p id="modal-mod-files-sub" class="muted small mono"></p>
+        </div>
+        <button class="icon-btn modal-close" data-close-modal="modal-mod-files" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="mod-details-form-wrap" class="mod-details-edit"></div>
+        <div class="toolbar compact">
+          <div class="search-box flex-1">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input id="mod-files-search" type="search" class="input" placeholder="Filter staged files..." />
+          </div>
+          <span id="mod-files-count" class="pill pill-muted mono">0 files</span>
+        </div>
+        <div id="mod-files-list" class="mod-files-list mono"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close-modal="modal-mod-files" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL 4B: DEPENDENCY AUDIT / PRE-DEPLOY GATE ================= -->
+  <div id="modal-dep-gate" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-dep-gate-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-dep-gate-title">Dependency Check — Missing Requirements</h3>
+          <p id="modal-dep-gate-sub" class="muted small"></p>
+        </div>
+        <button class="icon-btn modal-close" data-close-modal="modal-dep-gate" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="dep-gate-body"></div>
+      <div class="modal-footer" id="dep-gate-footer">
+        <button class="btn btn-secondary" data-close-modal="modal-dep-gate" type="button">Cancel</button>
+        <button id="btn-dep-gate-proceed" class="btn btn-amber hidden" type="button">Deploy Anyway</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL 5: CONFIRM DIALOG ================= -->
+  <div id="modal-confirm" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-confirm-title">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3 id="modal-confirm-title">Confirm Action</h3>
+        <button class="icon-btn" id="btn-confirm-x" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="modal-confirm-message"></p>
+        <label id="modal-confirm-checkbox-wrap" class="confirm-check hidden">
+          <input id="modal-confirm-checkbox" type="checkbox" />
+          <span id="modal-confirm-checkbox-label"></span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-confirm-cancel" class="btn btn-secondary" type="button">Cancel</button>
+        <button id="btn-confirm-ok" class="btn btn-danger" type="button">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
