@@ -30,6 +30,59 @@ DEFAULT_HEIGHT = 840
 MIN_WIDTH = 960
 MIN_HEIGHT = 620
 
+STEAM_DECK_WIDTH = 1200
+STEAM_DECK_HEIGHT = 740
+STEAM_DECK_MIN_WIDTH = 800
+STEAM_DECK_MIN_HEIGHT = 560
+
+_STEAM_DECK_DMI_MARKERS: tuple[str, ...] = ("jupiter", "galileo", "steam deck")
+
+
+def _read_dmi_field(field_name: str) -> str:
+    try:
+        return Path(f"/sys/devices/virtual/dmi/id/{field_name}").read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return ""
+
+
+def is_steam_deck() -> bool:
+    """Return True only when running on a handheld Steam Deck (Jupiter / Galileo).
+
+    Returns False on a Steam Machine or standard desktop PC running SteamOS.
+    """
+    override = os.environ.get("F04MM_STEAM_DECK", "").strip().lower()
+    if override in ("1", "true", "yes", "on"):
+        return True
+    if override in ("0", "false", "no", "off"):
+        return False
+
+    for field in ("product_name", "board_name"):
+        val = _read_dmi_field(field).lower()
+        if any(marker in val for marker in _STEAM_DECK_DMI_MARKERS):
+            return True
+    return False
+
+
+def is_steamos_or_immutable() -> bool:
+    """Return True on SteamOS or immutable Linux distributions (Bazzite, Silverblue, Kinoite, etc.)."""
+    if Path("/etc/steamos-release").is_file() or Path("/run/ostree-booted").exists():
+        return True
+    try:
+        os_release = Path("/etc/os-release").read_text(encoding="utf-8", errors="ignore").lower()
+    except OSError:
+        return False
+    for marker in ("steamos", "bazzite", "silverblue", "kinoite", "aurora", "bluefin"):
+        if marker in os_release:
+            return True
+    return False
+
+
+def default_window_geometry() -> tuple[int, int, int, int]:
+    """Return (width, height, min_width, min_height) tailored to the current hardware."""
+    if is_steam_deck():
+        return (STEAM_DECK_WIDTH, STEAM_DECK_HEIGHT, STEAM_DECK_MIN_WIDTH, STEAM_DECK_MIN_HEIGHT)
+    return (DEFAULT_WIDTH, DEFAULT_HEIGHT, MIN_WIDTH, MIN_HEIGHT)
+
 
 class DesktopBackendUnavailableError(RuntimeError):
     """Raised when no native desktop WebView toolkit is installed."""
@@ -157,7 +210,8 @@ def detect_desktop_backends() -> list[str]:
 def install_instructions_text() -> str:
     return (
         "No native Linux WebView runtime was found for standalone window mode.\n"
-        "Install one of the following (one-time setup):\n"
+        "On SteamOS / Steam Machine / immutable Linux, VaultLink automatically opens in your web browser with zero extra packages.\n"
+        "For a native standalone window on mutable Linux distros, install one of:\n"
         "  • Linux Mint / Ubuntu / Debian:\n"
         "      sudo apt install python3-gi gir1.2-webkit2-4.1\n"
         "      (on older Mint 21 / Ubuntu 22.04: sudo apt install python3-gi gir1.2-webkit2-4.0)\n"
@@ -177,6 +231,8 @@ def _run_gtk3(
     title: str,
     width: int,
     height: int,
+    min_width: int = MIN_WIDTH,
+    min_height: int = MIN_HEIGHT,
     devtools: bool,
     on_close: Callable[[], None] | None,
 ) -> str:
@@ -204,7 +260,7 @@ def _run_gtk3(
 
     window = Gtk.Window(title=title)
     window.set_default_size(width, height)
-    window.set_size_request(MIN_WIDTH, MIN_HEIGHT)
+    window.set_size_request(min_width, min_height)
     window.set_position(Gtk.WindowPosition.CENTER)
     try:
         window.set_wmclass(APP_ID, "VaultLink")
@@ -301,6 +357,8 @@ def _run_gtk4(
     title: str,
     width: int,
     height: int,
+    min_width: int = MIN_WIDTH,
+    min_height: int = MIN_HEIGHT,
     devtools: bool,
     on_close: Callable[[], None] | None,
 ) -> str:
@@ -325,7 +383,7 @@ def _run_gtk4(
                 pass
         window = Gtk.ApplicationWindow(application=gtk_app, title=title)
         window.set_default_size(width, height)
-        window.set_size_request(MIN_WIDTH, MIN_HEIGHT)
+        window.set_size_request(min_width, min_height)
 
         settings = WebKit.Settings()
         settings.set_enable_javascript(True)
@@ -392,6 +450,8 @@ def _run_pywebview(
     title: str,
     width: int,
     height: int,
+    min_width: int = MIN_WIDTH,
+    min_height: int = MIN_HEIGHT,
     devtools: bool,
     on_close: Callable[[], None] | None,
 ) -> str:
@@ -402,7 +462,7 @@ def _run_pywebview(
         url=url,
         width=width,
         height=height,
-        min_size=(MIN_WIDTH, MIN_HEIGHT),
+        min_size=(min_width, min_height),
         background_color="#0d1117",
     )
     try:
@@ -420,6 +480,8 @@ def _run_qt(
     title: str,
     width: int,
     height: int,
+    min_width: int = MIN_WIDTH,
+    min_height: int = MIN_HEIGHT,
     on_close: Callable[[], None] | None,
 ) -> str:
     if pkg_name == "pyqt6":
@@ -468,7 +530,7 @@ def _run_qt(
     view.setPage(page)
     view.setWindowTitle(title)
     view.resize(width, height)
-    view.setMinimumSize(MIN_WIDTH, MIN_HEIGHT)
+    view.setMinimumSize(min_width, min_height)
 
     icon = _icon_path()
     if icon is not None:
@@ -489,8 +551,8 @@ def run_desktop_window(
     url: str,
     *,
     title: str = APP_DISPLAY_NAME,
-    width: int = DEFAULT_WIDTH,
-    height: int = DEFAULT_HEIGHT,
+    width: int | None = None,
+    height: int | None = None,
     preferred_backend: str = "auto",
     devtools: bool = False,
     software_render: bool = False,
@@ -524,13 +586,53 @@ def run_desktop_window(
     else:
         chosen = available[0]
 
+    def_w, def_h, min_w, min_h = default_window_geometry()
+    win_w = def_w if width is None else int(width)
+    win_h = def_h if height is None else int(height)
+
     if chosen == "gtk3":
-        return _run_gtk3(url, title=title, width=width, height=height, devtools=devtools, on_close=on_close)
+        return _run_gtk3(
+            url,
+            title=title,
+            width=win_w,
+            height=win_h,
+            min_width=min_w,
+            min_height=min_h,
+            devtools=devtools,
+            on_close=on_close,
+        )
     if chosen == "gtk4":
-        return _run_gtk4(url, title=title, width=width, height=height, devtools=devtools, on_close=on_close)
+        return _run_gtk4(
+            url,
+            title=title,
+            width=win_w,
+            height=win_h,
+            min_width=min_w,
+            min_height=min_h,
+            devtools=devtools,
+            on_close=on_close,
+        )
     if chosen == "pywebview":
-        return _run_pywebview(url, title=title, width=width, height=height, devtools=devtools, on_close=on_close)
+        return _run_pywebview(
+            url,
+            title=title,
+            width=win_w,
+            height=win_h,
+            min_width=min_w,
+            min_height=min_h,
+            devtools=devtools,
+            on_close=on_close,
+        )
     if chosen in ("pyqt6", "pyside6"):
-        return _run_qt(chosen, url, title=title, width=width, height=height, on_close=on_close)
+        return _run_qt(
+            chosen,
+            url,
+            title=title,
+            width=win_w,
+            height=win_h,
+            min_width=min_w,
+            min_height=min_h,
+            on_close=on_close,
+        )
 
     raise DesktopBackendUnavailableError(install_instructions_text())

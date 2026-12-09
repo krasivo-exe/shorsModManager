@@ -39,6 +39,31 @@ from f04mm.server import (  # noqa: E402
 )
 
 
+def probe_running_server(timeout: float = 0.75) -> dict[str, Any] | None:
+    """Return runtime metadata for an already-running local VaultLink server if reachable."""
+    info = read_server_info()
+    if not info:
+        return None
+    host = str(info.get("host") or "127.0.0.1")
+    port = info.get("port")
+    if not port:
+        return None
+    base_url = f"http://{host}:{int(port)}"
+    token = str(info.get("token") or "").strip()
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["X-VaultLink-Token"] = token
+    req = urllib.request.Request(f"{base_url}/api/status", headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError):
+        return None
+    launch_url = f"{base_url}/?token={urllib.parse.quote(token)}" if token else base_url
+    return {**info, "url": base_url, "launch_url": launch_url}
+
+
 def forward_nxm_to_running_server(uri: str) -> tuple[bool, int, str]:
     """Try forwarding an nxm:// URI to an already-running VaultLink instance.
 
@@ -132,7 +157,7 @@ def print_health_report(game_id: str | None = None) -> int:
 
     backends = detect_desktop_backends()
     print(
-        f"Desktop: {', '.join(backends) if backends else 'none detected (Arch: pacman -S python-gobject webkit2gtk-4.1 | Debian: apt install python3-gi gir1.2-webkit2-4.1)'}"
+        f"Desktop: {', '.join(backends) if backends else 'browser auto-fallback (no native WebView required)'}"
     )
     return 0
 
@@ -227,11 +252,48 @@ def main(argv: list[str] | None = None) -> int:
             print(msg, file=sys.stdout if code == 0 else sys.stderr)
             return code
 
+    # Zero-friction browser fallback when no native WebView backend is installed
+    # (e.g. SteamOS / Steam Machine / Steam Deck / Bazzite / immutable Linux).
+    browser_fallback = (
+        not args.headless
+        and not args.browser
+        and args.backend == "auto"
+        and has_gui_display()
+        and not detect_desktop_backends()
+    )
+    use_browser_mode = bool(args.browser or browser_fallback)
+
+    # Single-instance reuse in browser mode so re-clicking the desktop icon
+    # reopens the existing UI instead of spawning a duplicate backend server.
+    if use_browser_mode and not args.headless and args.port is None and has_gui_display():
+        existing = probe_running_server()
+        if existing is not None:
+            if args.game:
+                try:
+                    sel_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+                    existing_token = str(existing.get("token") or "").strip()
+                    if existing_token:
+                        sel_headers["X-VaultLink-Token"] = existing_token
+                    sel_req = urllib.request.Request(
+                        f"{existing['url']}/api/games/select",
+                        data=json.dumps({"game_id": args.game}).encode("utf-8"),
+                        headers=sel_headers,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(sel_req, timeout=2.0):
+                        pass
+                except Exception:
+                    pass
+            open_external_url(existing["launch_url"])
+            print(f"Opened already-running {APP_DISPLAY_NAME} at {existing['url']}.")
+            return 0
+
     app = VaultLinkApp(launcher_script=script_path)
     if args.game:
         app.switch_game(args.game)
     desired_port = args.port if args.port is not None else int(app.config_mgr.get().port or 8476)
-    server, actual_port = create_server(host=args.host, port=desired_port, app=app)
+    launch_mode = "headless" if args.headless else ("browser" if use_browser_mode else "desktop")
+    server, actual_port = create_server(host=args.host, port=desired_port, app=app, mode=launch_mode)
     url = f"http://{args.host}:{actual_port}"
     launch_url = f"{url}/?token={urllib.parse.quote(app.api_token)}" if app.api_token else url
 
@@ -252,9 +314,11 @@ def main(argv: list[str] | None = None) -> int:
 
         threading.Thread(target=_worker, name="vaultlink-startup-nxm", daemon=True).start()
 
-    # Mode 1: Headless or explicit --browser mode (server owns main thread)
-    if args.headless or args.browser:
+    # Mode 1: Headless, explicit --browser, or automatic browser fallback
+    if args.headless or use_browser_mode:
         print(f"{APP_DISPLAY_NAME} v{APP_VERSION}")
+        if browser_fallback:
+            print("No native WebView runtime detected; opening VaultLink in your default web browser.")
         print(f"Listening on {url}")
         if args.headless:
             print(f"Authenticated UI URL: {launch_url}")
@@ -269,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGINT, _shutdown_handler)
         signal.signal(signal.SIGTERM, _shutdown_handler)
 
-        if args.browser:
+        if use_browser_mode:
             if has_gui_display():
                 open_external_url(launch_url)
             else:

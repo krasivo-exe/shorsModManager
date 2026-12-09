@@ -233,6 +233,7 @@ def write_server_info(
     server_file: Path | None = None,
     *,
     token: str = "",
+    mode: str = "",
 ) -> Path:
     path = server_file or get_app_paths()["server_file"]
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -244,6 +245,8 @@ def write_server_info(
     }
     if token:
         payload["token"] = token
+    if mode:
+        payload["mode"] = mode
     tmp = path.with_suffix(".json.tmp")
     raw = json.dumps(payload, indent=2).encode("utf-8")
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -2546,6 +2549,7 @@ def create_server(
     *,
     write_runtime_file: bool = True,
     require_auth: bool | None = None,
+    mode: str = "",
 ) -> tuple[VaultLinkServer, int]:
     """Bind a VaultLinkServer to (host, port), falling back to an available port on EADDRINUSE."""
     app_instance = app or VaultLinkApp()
@@ -2573,6 +2577,7 @@ def create_server(
                     actual_port,
                     server_file=server_file,
                     token=app_instance.api_token if enforce_auth else "",
+                    mode=mode,
                 )
             return server, actual_port
         except OSError as exc:

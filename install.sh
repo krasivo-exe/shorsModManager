@@ -205,25 +205,39 @@ if [ -r /etc/os-release ]; then
     DISTRO_ID="$(. /etc/os-release && printf '%s' "${ID:-} ${ID_LIKE:-}")"
 fi
 
+IS_IMMUTABLE=0
+if [ -f /etc/steamos-release ] || [ -e /run/ostree-booted ]; then
+    IS_IMMUTABLE=1
+fi
+case "$DISTRO_ID" in
+    *steamos*|*bazzite*|*silverblue*|*kinoite*|*aurora*|*bluefin*)
+        IS_IMMUTABLE=1
+        ;;
+esac
+
 if [ "$HAS_WEBVIEW" -eq 0 ]; then
-    warn "No native desktop WebView runtime detected (you can still run 'vaultlink --browser')."
-    case "$DISTRO_ID" in
-        *arch*|*manjaro*|*cachyos*|*endeavouros*)
-            echo "  For standalone desktop window on Arch Linux, run:"
-            echo "    sudo pacman -S python-gobject webkit2gtk-4.1 7zip unrar xdg-utils desktop-file-utils"
-            ;;
-        *fedora*|*rhel*)
-            echo "  For standalone desktop window on Fedora, run:"
-            echo "    sudo dnf install python3-gobject webkit2gtk4.1 p7zip p7zip-plugins"
-            ;;
-        *debian*|*ubuntu*|*mint*|*pop*)
-            echo "  For standalone desktop window on Debian/Ubuntu/Mint, run:"
-            echo "    sudo apt install python3-gi gir1.2-webkit2-4.1 p7zip-full"
-            ;;
-        *)
-            echo "  Install GTK3/WebKit2GTK (python-gobject + webkit2gtk-4.1) or PyQt6 WebEngine, or run: vaultlink --browser"
-            ;;
-    esac
+    if [ "$IS_IMMUTABLE" -eq 1 ]; then
+        info "SteamOS / immutable Linux detected — VaultLink will auto-open in your default browser (no sudo or rootfs changes needed)."
+    else
+        warn "No native desktop WebView runtime detected (VaultLink will auto-open in your default browser)."
+        case "$DISTRO_ID" in
+            *arch*|*manjaro*|*cachyos*|*endeavouros*)
+                echo "  Optional: for a standalone native window on Arch Linux, run:"
+                echo "    sudo pacman -S python-gobject webkit2gtk-4.1 7zip unrar xdg-utils desktop-file-utils"
+                ;;
+            *fedora*|*rhel*)
+                echo "  Optional: for a standalone native window on Fedora, run:"
+                echo "    sudo dnf install python3-gobject webkit2gtk4.1 p7zip p7zip-plugins"
+                ;;
+            *debian*|*ubuntu*|*mint*|*pop*)
+                echo "  Optional: for a standalone native window on Debian/Ubuntu/Mint, run:"
+                echo "    sudo apt install python3-gi gir1.2-webkit2-4.1 p7zip-full"
+                ;;
+            *)
+                echo "  Optional: install GTK3/WebKit2GTK (python-gobject + webkit2gtk-4.1) or PyQt6 WebEngine for a native window."
+                ;;
+        esac
+    fi
 fi
 
 case ":${PATH}:" in
