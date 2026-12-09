@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -23,13 +24,19 @@ from .paths import (
     detect_game_version,
     discover_proton_prefix,
     find_case_insensitive,
+    is_pe_large_address_aware,
     is_valid_game_dir,
+    resolve_ci_subpath,
     resolve_game_paths,
 )
 from .plugins import write_plugins_files
 
 _SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:[;#].*)?$")
 _KV_RE = re.compile(r"^(\s*)([^=;#\r\n]+?)(\s*=\s*)(.*)$")
+
+BSA_REDIRECTION_FILENAME = "ArchiveInvalidationInvalidated!.bsa"
+# Valid 36-byte empty Bethesda v104 BSA archive header (used by Fallout 3 & Fallout: New Vegas)
+_EMPTY_BSA_V104_BYTES = b"BSA\x00" + struct.pack("<IIIIIIII", 104, 36, 0, 0, 0, 0, 0, 0)
 
 FIXABLE_CHECK_ORDER: list[str] = [
     "proton_prefix",
@@ -39,6 +46,7 @@ FIXABLE_CHECK_ORDER: list[str] = [
     "case_collisions",
     "deploy_method",
     "nxm_handler",
+    "game_tuning",
 ]
 
 
@@ -503,6 +511,106 @@ def _find_plugins_txt_duplicates(appdata_dir: Path | None, canonical_name: str) 
     return matches
 
 
+def _build_bsa_redirection_archive_list(
+    existing_list_raw: str,
+    default_bsas: tuple[str, ...],
+) -> str:
+    """Return a clean SArchiveList string with ArchiveInvalidationInvalidated!.bsa first."""
+    items: list[str] = []
+    seen: set[str] = set()
+    for part in (existing_list_raw or "").split(","):
+        cleaned = part.strip()
+        if cleaned and cleaned.lower() not in seen:
+            items.append(cleaned)
+            seen.add(cleaned.lower())
+    if not items:
+        for bsa in default_bsas:
+            if bsa.lower() not in seen:
+                items.append(bsa)
+                seen.add(bsa.lower())
+    # Ensure ArchiveInvalidationInvalidated!.bsa is at index 0
+    items = [x for x in items if x.lower() != BSA_REDIRECTION_FILENAME.lower()]
+    items.insert(0, BSA_REDIRECTION_FILENAME)
+    return ", ".join(items)
+
+
+def _has_bsa_redirection(data_dir: Path | None, ini_vals: dict[str, dict[str, str]]) -> tuple[bool, list[str]]:
+    """Verify ArchiveInvalidationInvalidated!.bsa exists in Data/ and leads SArchiveList."""
+    issues: list[str] = []
+    if data_dir is None or not data_dir.is_dir():
+        return False, ["Data/ directory missing"]
+    bsa_path = find_case_insensitive(data_dir, BSA_REDIRECTION_FILENAME)
+    if bsa_path is None or not bsa_path.is_file():
+        issues.append(f"{BSA_REDIRECTION_FILENAME} missing in Data/")
+    sarchive = ini_vals.get("archive", {}).get("sarchivelist", "")
+    parts = [p.strip().lower() for p in sarchive.split(",") if p.strip()]
+    if not parts or parts[0] != BSA_REDIRECTION_FILENAME.lower():
+        issues.append(f"SArchiveList does not start with {BSA_REDIRECTION_FILENAME}")
+    return len(issues) == 0, issues
+
+
+def _detect_se_plugin_dlls(data_dir: Path | None, se_plugins_dir: tuple[str, ...]) -> set[str]:
+    """Return lowercased filenames of DLLs and .bin files inside Data/<SE>/Plugins/."""
+    if data_dir is None or not data_dir.is_dir() or not se_plugins_dir:
+        return set()
+    pdir = resolve_ci_subpath(data_dir, *se_plugins_dir)
+    if not pdir.is_dir():
+        return set()
+    found: set[str] = set()
+    try:
+        for entry in pdir.iterdir():
+            if entry.is_file() or entry.is_symlink():
+                found.add(entry.name.lower())
+    except OSError:
+        return set()
+    return found
+
+
+def _archive_starfield_docs_loose_files(
+    docs_data: Path,
+    backup_root: Path,
+) -> dict[str, Any]:
+    """Safely move non-Photos loose files out of Documents/My Games/Starfield/Data into a backup folder."""
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    dest_root = backup_root / f"starfield_docs_data_{ts}"
+    moved: list[str] = []
+    for root, dirs, files in os.walk(docs_data, topdown=True):
+        rel_root = Path(root).relative_to(docs_data)
+        parts_low = [p.lower() for p in rel_root.parts]
+        if len(parts_low) >= 2 and parts_low[0] == "textures" and parts_low[1] == "photos":
+            dirs[:] = []
+            continue
+        if len(parts_low) == 1 and parts_low[0] == "textures":
+            dirs[:] = [d for d in dirs if d.lower() != "photos"]
+        for fname in sorted(files):
+            if fname.startswith(".") or fname.lower() in ("desktop.ini", "thumbs.db"):
+                continue
+            src = Path(root) / fname
+            rel_file = rel_root / fname if rel_root.parts else Path(fname)
+            dst = dest_root / rel_file
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+            moved.append(rel_file.as_posix())
+    # Prune empty non-Photos directories inside docs_data
+    for root, _dirs, _files in os.walk(docs_data, topdown=False):
+        p = Path(root)
+        if p == docs_data:
+            continue
+        rel_parts = [part.lower() for part in p.relative_to(docs_data).parts]
+        if rel_parts[:2] == ["textures", "photos"]:
+            continue
+        try:
+            if not any(p.iterdir()):
+                p.rmdir()
+        except OSError:
+            pass
+    return {
+        "moved_count": len(moved),
+        "backup_dir": str(dest_root) if moved else "",
+        "moved_files": moved[:50],
+    }
+
+
 def _find_starfield_docs_loose_files(documents_dir: Path | None) -> tuple[Path | None, list[str]]:
     """Find loose mod files in Documents/My Games/Starfield/Data excluding Textures/Photos."""
     if documents_dir is None or not documents_dir.is_dir():
@@ -710,25 +818,29 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                 else:
                     if sec_vals.get(k_low) != expected:
                         missing_kv.append(f"{k}={expected}")
+        bsa_issues: list[str] = []
+        if spec.bsa_redirection_supported:
+            bsa_ok, bsa_issues = _has_bsa_redirection(paths.data_dir, ini_vals)
+            if not bsa_ok:
+                missing_kv.extend(bsa_issues)
         ini_details = str(inv_target_path)
-        if spec.id == "newvegas":
+        if spec.bsa_redirection_supported:
             ini_details += (
-                " — Tip: For loose vanilla texture/mesh replacers, BSA Redirection "
-                "(ArchiveInvalidationInvalidated!.bsa) is recommended alongside the "
-                "FNV 4GB Patcher and Mod Limit Fix."
-            )
-        elif spec.id == "fallout3":
-            ini_details += (
-                " — Tip: For loose vanilla texture/mesh replacers, BSA Redirection "
-                "(ArchiveInvalidationInvalidated!.bsa) is recommended."
+                f" — Includes 1-click BSA Redirection ({BSA_REDIRECTION_FILENAME}) and "
+                "bLoadFaceGenHeadEGTFiles=1 for loose textures, meshes, and custom faces."
             )
         if not missing_kv:
+            ok_msg = (
+                f"Archive invalidation & BSA Redirection ({BSA_REDIRECTION_FILENAME}) are active in {inv_ini_label}."
+                if spec.bsa_redirection_supported
+                else f"Loose file loading is enabled in {inv_ini_label}."
+            )
             checks.append(
                 {
                     "id": "custom_ini",
                     "title": f"{inv_ini_label} (Archive Invalidation)",
                     "status": "ok",
-                    "message": f"Loose file loading is enabled in {inv_ini_label}.",
+                    "message": ok_msg,
                     "details": ini_details,
                     "fixable": False,
                 }
@@ -739,7 +851,7 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                     "id": "custom_ini",
                     "title": f"{inv_ini_label} (Archive Invalidation)",
                     "status": "error",
-                    "message": f"Missing required [Archive] setting(s): {', '.join(missing_kv)}.",
+                    "message": f"Missing archive invalidation setup: {', '.join(missing_kv)}.",
                     "details": ini_details,
                     "fixable": True,
                 }
@@ -920,10 +1032,10 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                     "message": (
                         f"Found {len(sf_docs_loose)} loose mod file(s) in Documents/My Games/Starfield/Data "
                         f"({sf_preview}{more_suffix}). Starfield loads files from Documents/Data ahead of the "
-                        "game Data/ folder, which can shadow or break deployed mods."
+                        "game Data/ folder, which can shadow or break deployed mods. Click Fix to safely back up and move them out."
                     ),
                     "details": str(sf_docs_data),
-                    "fixable": False,
+                    "fixable": True,
                 }
             )
 
@@ -1149,6 +1261,210 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                 }
             )
 
+    # 10. Game-specific Engine & Stability Readiness (FNV, FO3, Skyrim LE, Skyrim SE, Starfield)
+    if spec.id == "newvegas" and paths is not None and is_valid_game_dir(paths.install_dir, spec.id):
+        laa = is_pe_large_address_aware(paths.game_exe)
+        game_info["laa_4gb_patched"] = laa
+        nvse_dlls = _detect_se_plugin_dlls(paths.data_dir, spec.se_plugins_dir)
+        detected_tools: list[str] = []
+        if any("jip" in f for f in nvse_dlls):
+            detected_tools.append("JIP LN NVSE")
+        if any("johnnyguitar" in f for f in nvse_dlls):
+            detected_tools.append("JohnnyGuitar")
+        if any("nvtf" in f for f in nvse_dlls):
+            detected_tools.append("NVTF")
+        if any("mlf" in f or "modlimitfix" in f for f in nvse_dlls):
+            detected_tools.append("Mod Limit Fix")
+        tools_note = f"Detected: {', '.join(detected_tools)}." if detected_tools else "Recommended NVSE plugins: JIP LN NVSE, JohnnyGuitar, NVTF, Mod Limit Fix."
+        if laa is True:
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "FNV 4GB Patch & Stability",
+                    "status": "ok",
+                    "message": f"FalloutNV.exe is 4GB-patched (LARGE_ADDRESS_AWARE enabled). {tools_note}",
+                    "details": str(paths.game_exe),
+                    "fixable": False,
+                }
+            )
+        elif laa is False:
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "FNV 4GB Patch & Stability",
+                    "status": "warn",
+                    "message": (
+                        "FalloutNV.exe is NOT 4GB-patched (limited to 2 GB RAM). "
+                        "Apply the FNV 4GB Patcher (Nexus #62552) to prevent out-of-memory crashes and auto-load xNVSE."
+                    ),
+                    "details": tools_note,
+                    "fixable": False,
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "FNV 4GB Patch & Stability",
+                    "status": "info",
+                    "message": f"Could not inspect PE header on FalloutNV.exe. {tools_note}",
+                    "details": str(paths.game_exe),
+                    "fixable": False,
+                }
+            )
+    elif spec.id == "fallout3" and paths is not None and is_valid_game_dir(paths.install_dir, spec.id):
+        laa = is_pe_large_address_aware(paths.game_exe)
+        game_info["laa_4gb_patched"] = laa
+        fo3_ini = read_ini_values(paths.base_ini) if (paths.base_ini and pfx_exists) else {}
+        gen = fo3_ini.get("general", {})
+        threaded_ok = gen.get("busethreadedai") == "1" and gen.get("inumhwthreads") in ("2", "1")
+        laa_note = (
+            "Fallout3.exe is 4GB-patched (LAA)."
+            if laa is True
+            else ("Fallout3.exe is not 4GB-patched (LAA)." if laa is False else "")
+        )
+        if not pfx_exists or paths.base_ini is None:
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "FO3 Multi-Core Freeze Fix & 4GB",
+                    "status": "info",
+                    "message": "Configure Proton prefix first to check Fallout.ini multi-core stability settings.",
+                    "details": laa_note,
+                    "fixable": False,
+                }
+            )
+        elif threaded_ok:
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "FO3 Multi-Core Freeze Fix & 4GB",
+                    "status": "ok",
+                    "message": f"Multi-core freeze fix (bUseThreadedAI=1, iNumHWThreads={gen.get('inumhwthreads')}) is set in Fallout.ini. {laa_note}".strip(),
+                    "details": str(paths.base_ini),
+                    "fixable": False,
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "FO3 Multi-Core Freeze Fix & 4GB",
+                    "status": "warn",
+                    "message": (
+                        "Fallout 3 often freezes on modern multi-core CPUs without "
+                        "[General] bUseThreadedAI=1 and iNumHWThreads=2 in Fallout.ini."
+                    ),
+                    "details": f"{paths.base_ini}" + (f" · {laa_note}" if laa_note else ""),
+                    "fixable": True,
+                }
+            )
+    elif spec.id == "skyrim" and paths is not None and is_valid_game_dir(paths.install_dir, spec.id):
+        skse_ini = resolve_ci_subpath(paths.data_dir, "SKSE", "SKSE.ini")
+        skse_vals = read_ini_values(skse_ini) if skse_ini.is_file() else {}
+        mem = skse_vals.get("memory", {})
+        gen = skse_vals.get("general", {})
+        heap_ok = _parse_int_ini(mem.get("defaultheapinitialallocmb"), 0) >= 512
+        reg_ok = gen.get("clearinvalidregistrations") == "1"
+        if heap_ok and reg_ok:
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "Skyrim LE SKSE Memory Patch",
+                    "status": "ok",
+                    "message": "Data/SKSE/SKSE.ini has the SKSE memory patch and ClearInvalidRegistrations enabled.",
+                    "details": str(skse_ini),
+                    "fixable": False,
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "Skyrim LE SKSE Memory Patch",
+                    "status": "warn",
+                    "message": (
+                        "Data/SKSE/SKSE.ini is missing [Memory] DefaultHeapInitialAllocMB=768 / "
+                        "ScrapHeapSizeMB=256 and [General] ClearInvalidRegistrations=1 (prevents 32-bit Skyrim LE crashes)."
+                    ),
+                    "details": str(skse_ini),
+                    "fixable": True,
+                }
+            )
+    elif spec.id == "skyrimse" and paths is not None and is_valid_game_dir(paths.install_dir, spec.id):
+        skse_files = _detect_se_plugin_dlls(paths.data_dir, spec.se_plugins_dir)
+        has_addr_lib = any(f.startswith(("version-", "versionlib-")) and f.endswith(".bin") for f in skse_files)
+        has_engine_fixes = any("enginefixes" in f and f.endswith(".dll") for f in skse_files)
+        detected = []
+        if has_addr_lib:
+            detected.append("Address Library")
+        if has_engine_fixes:
+            detected.append("SSE Engine Fixes")
+        if has_addr_lib:
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "Skyrim SE/AE Core Modding Libraries",
+                    "status": "ok",
+                    "message": f"Detected {', '.join(detected)} in Data/SKSE/Plugins/.",
+                    "details": str(resolve_ci_subpath(paths.data_dir, *spec.se_plugins_dir)),
+                    "fixable": False,
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "Skyrim SE/AE Core Modding Libraries",
+                    "status": "info",
+                    "message": (
+                        "Address Library for SKSE Plugins (Nexus #32444) not detected yet — "
+                        "required by most SKSE64 DLL mods on AE 1.6+ and SE 1.5.97."
+                    ),
+                    "details": str(resolve_ci_subpath(paths.data_dir, *spec.se_plugins_dir)),
+                    "fixable": False,
+                }
+            )
+    elif spec.id == "starfield" and paths is not None and is_valid_game_dir(paths.install_dir, spec.id):
+        sfse_files = _detect_se_plugin_dlls(paths.data_dir, spec.se_plugins_dir)
+        has_addr_lib = any(f.startswith(("version-", "versionlib-")) and f.endswith(".bin") for f in sfse_files)
+        ver_nums = [int(x) for x in re.findall(r"\d+", str(game_info.get("version", "")))]
+        native_ptxt = len(ver_nums) >= 3 and (ver_nums[0], ver_nums[1], ver_nums[2]) >= (1, 12, 30)
+        if len(ver_nums) >= 3 and not native_ptxt:
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "Starfield Plugins.txt & SFSE Libraries",
+                    "status": "warn",
+                    "message": (
+                        f"Starfield v{game_info['version']} predates v1.12.30 native Plugins.txt support — "
+                        "update Starfield or install Plugins.txt Enabler (SFSE)."
+                    ),
+                    "details": str(paths.game_exe),
+                    "fixable": False,
+                }
+            )
+        else:
+            addr_note = (
+                "Address Library for SFSE detected."
+                if has_addr_lib
+                else "Install Address Library for SFSE Plugins (Nexus #3256) if using SFSE DLL mods."
+            )
+            checks.append(
+                {
+                    "id": "game_tuning",
+                    "title": "Starfield Plugins.txt & SFSE Libraries",
+                    "status": "ok" if (native_ptxt or has_addr_lib) else "info",
+                    "message": (
+                        f"Native Plugins.txt support active (v{game_info['version']}). {addr_note}"
+                        if native_ptxt
+                        else addr_note
+                    ),
+                    "details": str(resolve_ci_subpath(paths.data_dir, *spec.se_plugins_dir)),
+                    "fixable": False,
+                }
+            )
+
     ok_count = sum(1 for c in checks if c["status"] == "ok")
     warn_count = sum(1 for c in checks if c["status"] == "warn")
     error_count = sum(1 for c in checks if c["status"] == "error")
@@ -1237,7 +1553,36 @@ def _apply_single_fix(
         )
         if target_ini is None:
             return config, {"fixed": False, "error": "Proton prefix is not configured."}
-        res = patch_ini_file(target_ini, spec.archive_invalidation_ini)
+        ini_updates: dict[str, dict[str, str]] = {
+            sec: dict(kvs) for sec, kvs in spec.archive_invalidation_ini.items()
+        }
+        bsa_created = False
+        bsa_path_str = ""
+        if spec.bsa_redirection_supported and paths is not None and paths.data_dir.is_dir():
+            existing_bsa = find_case_insensitive(paths.data_dir, BSA_REDIRECTION_FILENAME)
+            bsa_target = existing_bsa if existing_bsa is not None else (paths.data_dir / BSA_REDIRECTION_FILENAME)
+            if not bsa_target.is_file():
+                bsa_target.write_bytes(_EMPTY_BSA_V104_BYTES)
+                bsa_created = True
+            bsa_path_str = str(bsa_target)
+            cur_vals = read_ini_values(target_ini)
+            existing_list = cur_vals.get("archive", {}).get("sarchivelist", "")
+            ini_updates.setdefault("Archive", {})["SArchiveList"] = _build_bsa_redirection_archive_list(
+                existing_list, spec.bsa_default_archive_list
+            )
+        res = patch_ini_file(target_ini, ini_updates)
+        # On FNV, if FalloutCustom.ini already exists (e.g. JIP LN NVSE), keep its [Archive] in sync too
+        if (
+            spec.id == "newvegas"
+            and paths is not None
+            and paths.custom_ini is not None
+            and paths.custom_ini != target_ini
+            and paths.custom_ini.is_file()
+        ):
+            patch_ini_file(paths.custom_ini, ini_updates)
+        if bsa_path_str:
+            res["bsa_redirection_path"] = bsa_path_str
+            res["bsa_created"] = bsa_created
         return config, {"fixed": True, **res}
 
     if check_id == "prefs_ini":
@@ -1286,7 +1631,39 @@ def _apply_single_fix(
         if paths is None or not paths.data_dir.is_dir():
             return config, {"fixed": False, "error": "Game Data directory not found."}
         res = fix_case_collisions(paths.data_dir)
+        if spec.id == "starfield" and paths.documents_dir is not None:
+            docs_data, sf_loose = _find_starfield_docs_loose_files(paths.documents_dir)
+            if docs_data is not None and sf_loose:
+                res["starfield_docs_backup"] = _archive_starfield_docs_loose_files(
+                    docs_data, config.effective_backups_dir()
+                )
         return config, {"fixed": True, **res}
+
+    if check_id == "game_tuning":
+        paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
+        if paths is None:
+            return config, {"fixed": False, "error": f"{spec.display_name} paths are not configured."}
+        if spec.id == "fallout3":
+            if paths.base_ini is None:
+                return config, {"fixed": False, "error": "Proton prefix is not configured."}
+            res = patch_ini_file(
+                paths.base_ini,
+                {"General": {"bUseThreadedAI": "1", "iNumHWThreads": "2"}},
+            )
+            return config, {"fixed": True, **res}
+        if spec.id == "skyrim":
+            if not paths.data_dir.is_dir():
+                return config, {"fixed": False, "error": "Skyrim Data/ directory not found."}
+            skse_ini = resolve_ci_subpath(paths.data_dir, "SKSE", "SKSE.ini")
+            res = patch_ini_file(
+                skse_ini,
+                {
+                    "General": {"ClearInvalidRegistrations": "1"},
+                    "Memory": {"DefaultHeapInitialAllocMB": "768", "ScrapHeapSizeMB": "256"},
+                },
+            )
+            return config, {"fixed": True, **res}
+        return config, {"fixed": False, "error": f"No automatic tuning fix defined for {spec.display_name}."}
 
     if check_id == "deploy_method":
         config = config_mgr.update(deploy_method="symlink")
@@ -1503,27 +1880,63 @@ def get_display_settings(config: AppConfig) -> dict[str, Any]:
 
     ini_data = read_ini_values(prefs_ini) if prefs_exists and prefs_ini is not None else {}
     disp = ini_data.get("display", {})
+    base_disp: dict[str, str] = {}
+    if (
+        spec.id in ("newvegas", "fallout3", "skyrim")
+        and paths is not None
+        and paths.base_ini is not None
+        and paths.base_ini.is_file()
+    ):
+        base_disp = read_ini_values(paths.base_ini).get("display", {})
 
     has_size = "isize w" in disp and "isize h" in disp
     width = _parse_int_ini(disp.get("isize w"), detected["width"] or 1920)
     height = _parse_int_ini(disp.get("isize h"), detected["height"] or 1080)
     full_screen = _parse_int_ini(disp.get("bfull screen"), 1) == 1
-    borderless = _parse_int_ini(disp.get("bborderless"), 0) == 1
-    if full_screen:
-        mode = "fullscreen"
-    elif borderless:
-        mode = "borderless"
+    borderless = _parse_int_ini(disp.get("bborderless"), 1 if spec.id == "starfield" else 0) == 1
+
+    if spec.id == "starfield":
+        # Starfield: borderless fullscreen uses bFull Screen=1 + bBorderless=1
+        if borderless and full_screen:
+            mode = "borderless"
+        elif full_screen:
+            mode = "fullscreen"
+        else:
+            mode = "windowed"
     else:
-        mode = "windowed"
+        if full_screen:
+            mode = "fullscreen"
+        elif borderless:
+            mode = "borderless"
+        else:
+            mode = "windowed"
 
     location_x = _parse_int_ini(disp.get("ilocation x"), 0)
     location_y = _parse_int_ini(disp.get("ilocation y"), 0)
-    vsync = _parse_int_ini(disp.get("ipresentinterval"), 1) != 0
+    vsync_key = "bEnableVSync" if spec.id == "starfield" else "iPresentInterval"
+    if spec.id == "starfield":
+        vsync = _parse_int_ini(disp.get("benablevsync"), 1) != 0
+    else:
+        raw_vsync = disp.get("ipresentinterval")
+        if raw_vsync is None:
+            raw_vsync = base_disp.get("ipresentinterval")
+        vsync = _parse_int_ini(raw_vsync, 1) != 0
+
+    borderless_note = ""
+    if spec.id in ("newvegas", "fallout3"):
+        borderless_note = (
+            f"{spec.display_name} does not have native borderless mode; Borderless sets Windowed in INI "
+            "(pair with OneTweak, NVTF, or Proton gamescope for true borderless fullscreen)."
+        )
+    elif spec.id == "starfield":
+        borderless_note = "Starfield uses Borderless Fullscreen (bFull Screen=1, bBorderless=1) and bEnableVSync in StarfieldPrefs.ini."
 
     return {
         "game_id": spec.id,
         "game_name": spec.display_name,
         "prefs_ini_name": spec.prefs_ini_name,
+        "vsync_key": vsync_key,
+        "borderless_note": borderless_note,
         "configured": prefs_ini is not None,
         "prefs_ini_path": str(prefs_ini) if prefs_ini is not None else "",
         "prefs_ini_exists": prefs_exists,
@@ -1574,19 +1987,44 @@ def save_display_settings(
         )
 
     paths.prefs_ini.parent.mkdir(parents=True, exist_ok=True)
-    updates: dict[str, str] = {
-        "iSize W": str(w),
-        "iSize H": str(h),
-        "bFull Screen": "1" if mode_clean == "fullscreen" else "0",
-        "bBorderless": "1" if mode_clean == "borderless" else "0",
-        "bMaximizeWindow": "0",
-        "iLocation X": str(lx),
-        "iLocation Y": str(ly),
-    }
-    if vsync is not None:
-        updates["iPresentInterval"] = "1" if vsync else "0"
+    if spec.id == "starfield":
+        updates: dict[str, str] = {
+            "iSize W": str(w),
+            "iSize H": str(h),
+            "bFull Screen": "1" if mode_clean in ("fullscreen", "borderless") else "0",
+            "bBorderless": "1" if mode_clean == "borderless" else "0",
+            "iLocation X": str(lx),
+            "iLocation Y": str(ly),
+        }
+        if vsync is not None:
+            updates["bEnableVSync"] = "1" if vsync else "0"
+    else:
+        updates = {
+            "iSize W": str(w),
+            "iSize H": str(h),
+            "bFull Screen": "1" if mode_clean == "fullscreen" else "0",
+            "bBorderless": "1" if mode_clean == "borderless" else "0",
+            "bMaximizeWindow": "0",
+            "iLocation X": str(lx),
+            "iLocation Y": str(ly),
+        }
+        if vsync is not None:
+            updates["iPresentInterval"] = "1" if vsync else "0"
 
     patch_res = patch_ini_file(paths.prefs_ini, {"Display": updates}, create_backup=True)
+    # On FO3 / FNV / Skyrim LE, also sync iPresentInterval into the base INI if present
+    if (
+        vsync is not None
+        and spec.id in ("newvegas", "fallout3", "skyrim")
+        and paths.base_ini is not None
+        and paths.base_ini != paths.prefs_ini
+        and paths.base_ini.is_file()
+    ):
+        patch_ini_file(
+            paths.base_ini,
+            {"Display": {"iPresentInterval": "1" if vsync else "0"}},
+            create_backup=True,
+        )
     current = get_display_settings(config)
     return {
         **current,

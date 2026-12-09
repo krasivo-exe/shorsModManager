@@ -130,6 +130,12 @@
       open: false,
       editingId: null,
     },
+    profileSwitchModal: {
+      open: false,
+      targetId: null,
+      preview: null,
+    },
+    lastSwitchedFrom: null,
     gamesScanModal: {
       open: false,
       loading: false,
@@ -624,6 +630,39 @@
       countEl.title = `${enabled} enabled of ${total} staged mod(s) in this profile`;
     }
 
+    // Also keep the Mods tab Active Profile bar synced
+    const barName = $("mods-active-profile-name");
+    const barStats = $("mods-active-profile-stats");
+    const undoBtn = $("btn-mods-profile-undo");
+    if (barName) {
+      barName.textContent = (active && active.name) || "Default";
+    }
+    if (barStats) {
+      const enabled =
+        active && active.enabled_mods_count !== undefined
+          ? Number(active.enabled_mods_count)
+          : state.mods.filter((m) => m.enabled).length;
+      const total =
+        active && active.total_mods_count !== undefined
+          ? Number(active.total_mods_count)
+          : state.mods.length;
+      barStats.textContent = `${enabled}/${total} enabled`;
+    }
+    if (undoBtn) {
+      const prev = state.lastSwitchedFrom;
+      const canUndo =
+        prev &&
+        prev.gameId === state.activeGameId &&
+        prev.id !== undefined &&
+        prev.id !== null &&
+        String(prev.id) !== String(active && active.id) &&
+        profiles.some((p) => String(p.id) === String(prev.id));
+      undoBtn.classList.toggle("hidden", !canUndo);
+      if (canUndo) {
+        undoBtn.textContent = `↶ Switch Back to ${prev.name}`;
+      }
+    }
+
     if (listEl) {
       if (profiles.length === 0) {
         listEl.innerHTML = `<div class="muted small" style="padding:6px 8px;">Default profile</div>`;
@@ -727,11 +766,139 @@
     }
   }
 
-  async function selectProfile(profileId, { autoDeploy = null, triggerBtn = null } = {}) {
-    closeProfileSwitcherMenu();
-    if (profileId === null || profileId === undefined || profileId === "") return;
-    if (String(profileId) === String(state.activeProfileId)) return;
+  function closeProfileSwitchModal() {
+    const el = $("modal-profile-switch");
+    if (el) el.classList.add("hidden");
+    state.profileSwitchModal.open = false;
+    state.profileSwitchModal.targetId = null;
+    state.profileSwitchModal.preview = null;
+  }
 
+  function renderProfileSwitchModal() {
+    const pm = state.profileSwitchModal;
+    const prev = pm.preview;
+    const body = $("profile-switch-body");
+    if (!prev || !body) return;
+
+    const cur = prev.current_profile || {};
+    const tgt = prev.target_profile || {};
+    const toEnable = Array.isArray(prev.to_enable) ? prev.to_enable : [];
+    const toDisable = Array.isArray(prev.to_disable) ? prev.to_disable : [];
+    const unchanged = Array.isArray(prev.unchanged_enabled) ? prev.unchanged_enabled : [];
+    const unmanaged = Array.isArray(prev.unmanaged_data_plugins) ? prev.unmanaged_data_plugins : [];
+    const totalStaged = Number(prev.total_staged_mods || 0);
+
+    if ($("modal-profile-switch-title")) {
+      $("modal-profile-switch-title").textContent = `Switch Profile: ${cur.name || "Current"} → ${tgt.name || "Target"}`;
+    }
+    if ($("modal-profile-switch-subtitle")) {
+      $("modal-profile-switch-subtitle").textContent =
+        `Review mod changes for ${activeGame().display_name} before switching. Your staged mod files are never deleted.`;
+    }
+
+    const renderModItems = (items, cls, emptyMsg) => {
+      if (!items.length) return `<div class="muted small">${escapeHtml(emptyMsg)}</div>`;
+      return items
+        .map(
+          (m) => `
+          <div class="profile-diff-item ${cls}">
+            <span class="truncate" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span>
+            ${m.version ? `<span class="muted mono small">${escapeHtml(m.version)}</span>` : ""}
+          </div>
+        `
+        )
+        .join("");
+    };
+
+    const dirtyWarningHtml = state.pluginsDirty
+      ? `
+        <div class="alert-banner alert-warn">
+          <div class="alert-banner-body">
+            <span><strong>Unsaved Plugin Load Order:</strong> You have unsaved changes in the Plugins tab for <strong>${escapeHtml(cur.name || "Current")}</strong>.</span>
+          </div>
+          <label class="f4se-inline-check" style="white-space:nowrap;">
+            <input id="profile-switch-save-plugins" type="checkbox" checked />
+            <span>Save before switching</span>
+          </label>
+        </div>
+      `
+      : "";
+
+    const unmanagedHtml =
+      unmanaged.length > 0
+        ? `
+        <div class="muted small">
+          <strong>Manually installed plugins in Data/ (untouched):</strong>
+          <span class="mono">${escapeHtml(unmanaged.slice(0, 8).join(", "))}${unmanaged.length > 8 ? ` (+${unmanaged.length - 8} more)` : ""}</span>
+        </div>
+      `
+        : "";
+
+    body.innerHTML = `
+      <div class="profile-safety-banner">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="M9 12l2 2 4-4"/>
+        </svg>
+        <div>
+          <strong>Zero mods will be wiped:</strong> All <strong>${totalStaged}</strong> staged mod(s) stay safely on disk, <strong>${escapeHtml(cur.name || "Current")}</strong> is auto-saved so you can switch back anytime, and ${
+            unmanaged.length > 0
+              ? `<strong>${unmanaged.length}</strong> manually installed plugin(s) in <code class="mono">Data/</code> stay untouched.`
+              : `any manually installed files in <code class="mono">Data/</code> stay untouched.`
+          }
+        </div>
+      </div>
+
+      ${dirtyWarningHtml}
+
+      <div class="profile-switch-summary-strip">
+        <span class="pill pill-ok mono">+${toEnable.length} will enable</span>
+        <span class="pill ${toDisable.length > 0 ? "pill-warn" : "pill-muted"} mono">-${toDisable.length} will deactivate (kept in staging)</span>
+        <span class="pill pill-blue mono">${unchanged.length} stay enabled</span>
+        ${
+          prev.priority_changed_count > 0
+            ? `<span class="pill pill-muted mono">${Number(prev.priority_changed_count)} priority change(s)</span>`
+            : ""
+        }
+      </div>
+
+      <div class="profile-switch-diff-grid">
+        <div class="profile-diff-col">
+          <div class="profile-diff-col-head">
+            <span>Will Enable in "${escapeHtml(tgt.name || "Target")}"</span>
+            <span class="pill pill-ok mono">${toEnable.length}</span>
+          </div>
+          <div class="profile-diff-list">
+            ${renderModItems(toEnable, "is-add", "No additional mods enabled.")}
+          </div>
+        </div>
+
+        <div class="profile-diff-col">
+          <div class="profile-diff-col-head">
+            <span>Will Deactivate (Kept Installed)</span>
+            <span class="pill ${toDisable.length > 0 ? "pill-warn" : "pill-muted"} mono">${toDisable.length}</span>
+          </div>
+          <div class="profile-diff-list">
+            ${renderModItems(toDisable, "is-off", "None of your currently active mods will be disabled.")}
+          </div>
+        </div>
+      </div>
+
+      ${unmanagedHtml}
+    `;
+
+    const mergeBtn = $("btn-profile-switch-merge");
+    if (mergeBtn) {
+      mergeBtn.classList.toggle("hidden", toDisable.length === 0);
+      mergeBtn.textContent = `Switch & Keep ${toDisable.length} Active Mod${toDisable.length === 1 ? "" : "s"}`;
+    }
+    const applyBtn = $("btn-profile-switch-apply");
+    if (applyBtn) {
+      applyBtn.textContent = `Switch to "${tgt.name || "Profile"}"`;
+    }
+  }
+
+  async function executeProfileSwitch(profileId, { autoDeploy = null, mode = "switch", triggerBtn = null } = {}) {
     const shouldDeploy =
       autoDeploy !== null
         ? Boolean(autoDeploy)
@@ -743,26 +910,41 @@
     try {
       const data = await apiFetch(`/api/profiles/${encodeURIComponent(String(profileId))}/select`, {
         method: "POST",
-        body: { auto_deploy: shouldDeploy },
+        body: { auto_deploy: shouldDeploy, mode },
       });
+      if (data.previous_profile_id !== undefined && data.previous_profile_id !== null) {
+        state.lastSwitchedFrom = {
+          id: data.previous_profile_id,
+          name: data.previous_profile_name || "Previous Profile",
+          gameId: state.activeGameId,
+        };
+      }
+      closeProfileSwitchModal();
       await applyProfileSwitchData(data);
       const activeName = (state.activeProfile && state.activeProfile.name) || "Profile";
       const dep = data.deploy;
+      const summary = data.switch_summary || {};
       const warnings = dep && Array.isArray(dep.warnings) ? dep.warnings : [];
+      const diffNote =
+        mode === "merge_keep_enabled"
+          ? `Kept ${summary.kept_enabled ?? 0} active mod(s) enabled · +${summary.enabled_added ?? 0} added.`
+          : `+${summary.enabled_added ?? 0} enabled · ${summary.enabled_removed ?? 0} deactivated (all ${summary.staged_preserved_count ?? state.mods.length} staged mods kept).`;
+
       if (warnings.length > 0) {
-        toast(`Switched to "${activeName}"`, `Deployed with warning: ${warnings[0]}`, "warn", 6000);
+        toast(`Switched to "${activeName}"`, `${diffNote} Deployed with warning: ${warnings[0]}`, "warn", 6500);
       } else if (dep && dep.deployed_count !== undefined) {
-        toast(`Switched to "${activeName}"`, `Deployed ${dep.deployed_count} file(s) to ${activeGame().display_name} Data/.`, "ok", 3800);
+        toast(`Switched to "${activeName}"`, `${diffNote} Deployed ${dep.deployed_count} file(s).`, "ok", 4500);
       } else {
         toast(
           `Switched to "${activeName}"`,
-          state.needsDeploy ? "Click Deploy Mods to sync Data/." : "Profile active.",
+          `${diffNote}${state.needsDeploy ? " Click Deploy Mods when ready to sync Data/." : ""}`,
           "ok",
-          3500
+          4500
         );
       }
     } catch (err) {
       if (err.status === 409 && err.data && err.data.missing_dependencies && err.data.dependency_report) {
+        closeProfileSwitchModal();
         await Promise.allSettled([loadStatus(), loadMods(), loadPlugins(), loadProfiles()]);
         openDependencyGateModal(err.data.dependency_report, {
           title: "Profile Switched — Missing Dependencies Before Deploy",
@@ -775,6 +957,40 @@
     } finally {
       if (triggerBtn) setButtonLoading(triggerBtn, false);
     }
+  }
+
+  async function selectProfile(profileId, { autoDeploy = null, triggerBtn = null, forcePreview = false, skipPreview = false } = {}) {
+    closeProfileSwitcherMenu();
+    if (profileId === null || profileId === undefined || profileId === "") return;
+    if (String(profileId) === String(state.activeProfileId)) return;
+
+    const shouldDeploy =
+      autoDeploy !== null
+        ? Boolean(autoDeploy)
+        : Boolean(state.config && state.config.auto_deploy_on_change);
+
+    if (!skipPreview) {
+      try {
+        const preview = await apiFetch(`/api/profiles/${encodeURIComponent(String(profileId))}/preview`);
+        const wouldDisable = Array.isArray(preview.to_disable) && preview.to_disable.length > 0;
+        if (forcePreview || wouldDisable || state.pluginsDirty) {
+          state.profileSwitchModal = {
+            open: true,
+            targetId: profileId,
+            preview,
+          };
+          const deployCb = $("profile-switch-deploy-now");
+          if (deployCb) deployCb.checked = shouldDeploy;
+          renderProfileSwitchModal();
+          $("modal-profile-switch").classList.remove("hidden");
+          return;
+        }
+      } catch (_err) {
+        // Fall through to direct non-destructive switch if preview endpoint fails
+      }
+    }
+
+    await executeProfileSwitch(profileId, { autoDeploy: shouldDeploy, mode: "switch", triggerBtn });
   }
 
   function openProfilesModal() {
@@ -826,8 +1042,8 @@
       const prevVal = sourceSel.value || "__current__";
       const otherProfiles = profiles.filter((p) => String(p.id) !== activeIdStr);
       const opts = [
-        `<option value="__current__">Clone Current Profile (${escapeHtml((active && active.name) || "Default")})</option>`,
-        `<option value="__blank__">Blank Profile (All Mods Disabled)</option>`,
+        `<option value="__current__">Clone Current Profile (${escapeHtml((active && active.name) || "Default")}) — Keep Active Mods</option>`,
+        `<option value="__blank__">Clean Slate (Starts Disabled — Keeps All Installed Mods)</option>`,
       ];
       if (otherProfiles.length > 0) {
         opts.push(
@@ -901,7 +1117,7 @@
             <div class="profile-row-actions">
               ${
                 !isActive
-                  ? `<button type="button" class="btn btn-primary btn-xs btn-profile-switch" data-profile-id="${escapeHtml(pidStr)}">${autoDeploy ? "Switch &amp; Deploy" : "Switch"}</button>`
+                  ? `<button type="button" class="btn btn-primary btn-xs btn-profile-switch" data-profile-id="${escapeHtml(pidStr)}">${autoDeploy ? "Preview &amp; Switch" : "Switch"}</button>`
                   : ""
               }
               <button type="button" class="btn btn-secondary btn-xs btn-profile-clone" data-profile-id="${escapeHtml(pidStr)}">Clone</button>
@@ -1676,6 +1892,11 @@
           : `<span class="pill pill-muted">${escapeHtml(seLabel)} Not Found</span>`
       );
     }
+    if (gi.laa_4gb_patched === true) {
+      metaPills.push(`<span class="pill pill-ok" title="LARGE_ADDRESS_AWARE PE flag enabled">4GB Patched ✓</span>`);
+    } else if (gi.laa_4gb_patched === false) {
+      metaPills.push(`<span class="pill pill-warn" title="Executable is limited to 2 GB RAM — apply 4GB Patcher">2GB Unpatched</span>`);
+    }
     metaStrip.innerHTML = metaPills.join("");
 
     // Fix all button state
@@ -1903,6 +2124,21 @@
     modeSel.value = d.mode || "fullscreen";
     if (vsyncCb) {
       vsyncCb.checked = d.vsync !== false;
+    }
+    const vsyncLabel = $("display-vsync-label");
+    if (vsyncLabel) {
+      const vKey = d.vsync_key || (activeGame().id === "starfield" ? "bEnableVSync" : "iPresentInterval");
+      vsyncLabel.innerHTML = `VSync (<code class="mono">${escapeHtml(vKey)}</code>)`;
+    }
+    const modeNote = $("display-mode-note");
+    if (modeNote) {
+      if (d.borderless_note) {
+        modeNote.textContent = d.borderless_note;
+        modeNote.classList.remove("hidden");
+      } else {
+        modeNote.textContent = "";
+        modeNote.classList.add("hidden");
+      }
     }
     syncDisplayPresetFromInputs();
 
@@ -5590,7 +5826,7 @@
         const switchBtn = e.target.closest(".btn-profile-switch");
         if (switchBtn && switchBtn.dataset.profileId) {
           const autoDep = Boolean($("profiles-auto-deploy-toggle") && $("profiles-auto-deploy-toggle").checked);
-          selectProfile(switchBtn.dataset.profileId, { autoDeploy: autoDep, triggerBtn: switchBtn });
+          selectProfile(switchBtn.dataset.profileId, { autoDeploy: autoDep, triggerBtn: switchBtn, forcePreview: true });
           return;
         }
         const cloneBtn = e.target.closest(".btn-profile-clone");
@@ -5626,6 +5862,57 @@
         e.preventDefault();
         saveProfileInlineEdit(form.dataset.profileEditForm, form);
       });
+    }
+
+    // Mods tab Active Profile bar & Safe Profile Switch Modal
+    const modsProfManage = $("btn-mods-profile-manage");
+    if (modsProfManage) {
+      modsProfManage.addEventListener("click", openProfilesModal);
+    }
+    const modsProfClone = $("btn-mods-profile-clone");
+    if (modsProfClone) {
+      modsProfClone.addEventListener("click", () => {
+        openProfilesModal();
+        if (state.activeProfileId !== null && state.activeProfileId !== undefined) {
+          prefillCloneProfile(state.activeProfileId);
+        }
+      });
+    }
+    const modsProfUndo = $("btn-mods-profile-undo");
+    if (modsProfUndo) {
+      modsProfUndo.addEventListener("click", (e) => {
+        const prev = state.lastSwitchedFrom;
+        if (prev && prev.id !== null && prev.id !== undefined) {
+          selectProfile(prev.id, { triggerBtn: e.currentTarget, skipPreview: true });
+        }
+      });
+    }
+    const handleConfirmProfileSwitch = async (mode, btn) => {
+      const targetId = state.profileSwitchModal.targetId;
+      if (targetId === null || targetId === undefined) return;
+      const savePluginsCb = $("profile-switch-save-plugins");
+      if (state.pluginsDirty && savePluginsCb && savePluginsCb.checked) {
+        try {
+          await savePluginsOrder();
+        } catch (_err) {
+          return;
+        }
+      }
+      const deployNowCb = $("profile-switch-deploy-now");
+      const autoDep = deployNowCb ? Boolean(deployNowCb.checked) : null;
+      await executeProfileSwitch(targetId, { autoDeploy: autoDep, mode, triggerBtn: btn });
+    };
+    const profSwitchApplyBtn = $("btn-profile-switch-apply");
+    if (profSwitchApplyBtn) {
+      profSwitchApplyBtn.addEventListener("click", (e) =>
+        handleConfirmProfileSwitch("switch", e.currentTarget)
+      );
+    }
+    const profSwitchMergeBtn = $("btn-profile-switch-merge");
+    if (profSwitchMergeBtn) {
+      profSwitchMergeBtn.addEventListener("click", (e) =>
+        handleConfirmProfileSwitch("merge_keep_enabled", e.currentTarget)
+      );
     }
 
     // Scan All Bethesda Games Modal
@@ -5681,6 +5968,9 @@
         if (mId === "modal-profiles") {
           state.profilesModal.open = false;
           state.profilesModal.editingId = null;
+        }
+        if (mId === "modal-profile-switch") {
+          closeProfileSwitchModal();
         }
         if (mId === "modal-games-scan") state.gamesScanModal.open = false;
         return;
@@ -6364,6 +6654,8 @@
       } else if (state.modFilesModal.open) {
         $("modal-mod-files").classList.add("hidden");
         state.modFilesModal.open = false;
+      } else if (state.profileSwitchModal.open) {
+        closeProfileSwitchModal();
       } else if (state.profilesModal.open) {
         closeProfilesModal();
       } else if (state.gamesScanModal.open) {

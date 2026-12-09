@@ -226,7 +226,12 @@ class ConfigManager:
             self._config = normalized
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(asdict(normalized), indent=2), encoding="utf-8")
+            payload = json.dumps(asdict(normalized), indent=2).encode("utf-8")
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
             try:
                 os.chmod(tmp, 0o600)
             except OSError:
@@ -407,6 +412,7 @@ class StateStore:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 15000;")
         try:
             with conn:
                 yield conn
@@ -416,6 +422,10 @@ class StateStore:
     def _init_db(self) -> None:
         with self._lock:
             with self._connect() as conn:
+                try:
+                    conn.execute("PRAGMA journal_mode = WAL;")
+                except sqlite3.DatabaseError:
+                    pass
                 conn.executescript(SCHEMA_SQL)
             with self._connect() as conn:
                 self._ensure_default_profile(conn)
@@ -1058,7 +1068,140 @@ class StateStore:
             total_mods = int(conn.execute("SELECT COUNT(*) FROM mods").fetchone()[0])
             return self._hydrate_profile_row(conn, row, total_mods)
 
-    def switch_profile(self, profile_id: int) -> dict[str, Any]:
+    def preview_profile_switch(self, profile_id: int) -> dict[str, Any]:
+        """Compute a non-destructive diff between the active profile and `profile_id`."""
+        target_id = int(profile_id)
+        with self._lock, self._connect() as conn:
+            self._ensure_default_profile(conn)
+            target_row = conn.execute(
+                "SELECT * FROM profiles WHERE id = ?", (target_id,)
+            ).fetchone()
+            if target_row is None:
+                raise LookupError(f"Profile #{profile_id} not found.")
+
+            active_row = conn.execute(
+                "SELECT * FROM profiles WHERE is_active = 1 ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+            assert active_row is not None
+            active_id = int(active_row["id"])
+
+            all_mods = conn.execute(
+                "SELECT id, name, version, enabled, priority FROM mods ORDER BY priority ASC, id ASC"
+            ).fetchall()
+            total_mods = len(all_mods)
+            current_profile = self._hydrate_profile_row(conn, active_row, total_mods)
+            target_profile = self._hydrate_profile_row(conn, target_row, total_mods)
+
+            if active_id == target_id:
+                target_enabled = [
+                    {
+                        "id": int(m["id"]),
+                        "name": str(m["name"]),
+                        "version": str(m["version"] or ""),
+                        "priority": int(m["priority"]),
+                    }
+                    for m in all_mods
+                    if int(m["enabled"]) == 1
+                ]
+                return {
+                    "same_profile": True,
+                    "current_profile": current_profile,
+                    "target_profile": target_profile,
+                    "to_enable": [],
+                    "to_disable": [],
+                    "unchanged_enabled": target_enabled,
+                    "newly_installed_untracked": [],
+                    "target_enabled_mods": target_enabled,
+                    "priority_changed_count": 0,
+                    "override_changes_count": 0,
+                    "total_staged_mods": total_mods,
+                }
+
+            saved_rows = conn.execute(
+                "SELECT mod_id, enabled, priority FROM profile_mods WHERE profile_id = ?",
+                (target_id,),
+            ).fetchall()
+            saved_map: dict[int, tuple[int, int]] = {
+                int(r["mod_id"]): (int(r["enabled"]), int(r["priority"])) for r in saved_rows
+            }
+
+            to_enable: list[dict[str, Any]] = []
+            to_disable: list[dict[str, Any]] = []
+            unchanged_enabled: list[dict[str, Any]] = []
+            newly_installed_untracked: list[dict[str, Any]] = []
+            target_enabled_mods: list[dict[str, Any]] = []
+            priority_changed = 0
+
+            for m in all_mods:
+                mid = int(m["id"])
+                cur_en = bool(int(m["enabled"]))
+                cur_prio = int(m["priority"])
+                info = {
+                    "id": mid,
+                    "name": str(m["name"]),
+                    "version": str(m["version"] or ""),
+                }
+                if mid in saved_map:
+                    tgt_en = bool(saved_map[mid][0])
+                    tgt_prio = int(saved_map[mid][1])
+                    if tgt_prio != cur_prio:
+                        priority_changed += 1
+                else:
+                    tgt_en = False
+                    tgt_prio = cur_prio
+                    newly_installed_untracked.append(info)
+
+                if tgt_en:
+                    target_enabled_mods.append({**info, "priority": tgt_prio})
+                    if cur_en:
+                        unchanged_enabled.append(info)
+                    else:
+                        to_enable.append(info)
+                else:
+                    if cur_en:
+                        to_disable.append(info)
+
+            target_enabled_mods.sort(key=lambda x: (x["priority"], x["id"]))
+
+            cur_ov = {
+                str(r["norm_path"]): int(r["mod_id"])
+                for r in conn.execute("SELECT norm_path, mod_id FROM file_overrides").fetchall()
+            }
+            tgt_ov = {
+                str(r["norm_path"]): int(r["mod_id"])
+                for r in conn.execute(
+                    """
+                    SELECT po.norm_path, po.mod_id
+                    FROM profile_overrides po
+                    JOIN mods m ON m.id = po.mod_id
+                    WHERE po.profile_id = ?
+                    """,
+                    (target_id,),
+                ).fetchall()
+            }
+            all_ov_keys = set(cur_ov.keys()) | set(tgt_ov.keys())
+            override_changes = sum(1 for k in all_ov_keys if cur_ov.get(k) != tgt_ov.get(k))
+
+            return {
+                "same_profile": False,
+                "current_profile": current_profile,
+                "target_profile": target_profile,
+                "to_enable": to_enable,
+                "to_disable": to_disable,
+                "unchanged_enabled": unchanged_enabled,
+                "newly_installed_untracked": newly_installed_untracked,
+                "target_enabled_mods": target_enabled_mods,
+                "priority_changed_count": priority_changed,
+                "override_changes_count": override_changes,
+                "total_staged_mods": total_mods,
+            }
+
+    def switch_profile(
+        self,
+        profile_id: int,
+        *,
+        preserve_enabled: bool = False,
+    ) -> dict[str, Any]:
         target_id = int(profile_id)
         with self._lock, self._connect() as conn:
             self._ensure_default_profile(conn)
@@ -1074,6 +1217,12 @@ class StateStore:
             active_id = int(active_row["id"]) if active_row is not None else None
 
             if active_id != target_id:
+                currently_enabled_ids: set[int] = set()
+                if preserve_enabled:
+                    currently_enabled_ids = {
+                        int(r["id"])
+                        for r in conn.execute("SELECT id FROM mods WHERE enabled = 1").fetchall()
+                    }
                 if active_id is not None:
                     self._snapshot_live_to_profile(conn, active_id, touch_updated=True)
                     conn.execute("UPDATE profiles SET is_active = 0 WHERE id = ?", (active_id,))
@@ -1082,6 +1231,12 @@ class StateStore:
                     (utc_now(), target_id),
                 )
                 self._restore_profile_to_live(conn, target_id)
+                if preserve_enabled and currently_enabled_ids:
+                    conn.executemany(
+                        "UPDATE mods SET enabled = 1 WHERE id = ?",
+                        [(mid,) for mid in sorted(currently_enabled_ids)],
+                    )
+                    self._snapshot_live_to_profile(conn, target_id, touch_updated=True)
 
             row = conn.execute("SELECT * FROM profiles WHERE id = ?", (target_id,)).fetchone()
             assert row is not None

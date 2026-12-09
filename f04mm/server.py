@@ -42,6 +42,7 @@ from .deployer import (
     DeployError,
     deploy_mods,
     detect_conflicts,
+    detect_unmanaged_data_plugins,
     purge_deployments,
     resolve_winning_files,
     uninstall_mod,
@@ -138,6 +139,35 @@ CONFIG_UPDATABLE_FIELDS: set[str] = {
 }
 
 MAX_JSON_BODY_BYTES = 10 * 1024 * 1024  # 10 MiB
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024 * 1024  # 20 GiB safety cap for huge texture packs
+MAX_MULTIPART_FIELD_BYTES = 256 * 1024  # 256 KiB per non-file form field
+
+_LOOPBACK_HOSTS: set[str] = {"127.0.0.1", "localhost", "::1"}
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "img-src 'self' https: data: blob:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self'; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "object-src 'none'; "
+    "base-uri 'self'"
+)
+
+
+def _extract_host_without_port(raw_host: str) -> str:
+    """Parse a Host header value into a lowercased hostname without port or IPv6 brackets."""
+    val = (raw_host or "").strip()
+    if not val:
+        return ""
+    if val.startswith("["):
+        end = val.find("]")
+        if end == -1:
+            return ""
+        return val[1:end].strip().lower()
+    if ":" in val:
+        return val.rsplit(":", 1)[0].strip().lower()
+    return val.lower()
 
 
 def is_archive_filename(name: str) -> bool:
@@ -206,7 +236,12 @@ def write_server_info(host: str, port: int, server_file: Path | None = None) -> 
         "url": f"http://{host}:{port}",
     }
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    raw = json.dumps(payload, indent=2).encode("utf-8")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
     try:
         os.chmod(tmp, 0o600)
     except OSError:
@@ -464,15 +499,61 @@ class VaultLinkApp:
             "needs_deploy": needs_deploy,
         }
 
+    def preview_profile_switch(self, profile_id: int) -> dict[str, Any]:
+        """Return a non-destructive diff preview for switching to `profile_id`."""
+        cfg = self.config_mgr.get()
+        preview = self.store.preview_profile_switch(profile_id)
+        unmanaged = detect_unmanaged_data_plugins(cfg, self.store)
+        return {
+            "game_id": cfg.active_game,
+            **preview,
+            "unmanaged_data_plugins": unmanaged,
+            "unmanaged_data_plugins_count": len(unmanaged),
+            "staging_untouched": True,
+        }
+
     def select_profile(
         self,
         profile_id: int,
         *,
         auto_deploy: bool | None = None,
+        mode: str = "switch",
     ) -> dict[str, Any]:
-        """Activate a mod profile for the active game, optionally auto-deploy, and emit SSE."""
-        self.store.switch_profile(profile_id)
-        return self._finalize_profile_activation(auto_deploy=auto_deploy)
+        """Activate a mod profile for the active game without wiping staged or unmanaged mods.
+
+        mode:
+          - "switch": cleanly apply target profile's saved mod/plugin/override state (active profile is auto-saved first).
+          - "merge_keep_enabled": activate target profile while keeping all currently active mods enabled.
+        """
+        clean_mode = str(mode or "switch").strip().lower()
+        if clean_mode not in ("switch", "merge_keep_enabled"):
+            raise ValueError(
+                f"Invalid profile switch mode '{mode}'. Expected 'switch' or 'merge_keep_enabled'."
+            )
+        preserve_enabled = clean_mode == "merge_keep_enabled"
+        with self._game_lock:
+            preview = self.preview_profile_switch(profile_id)
+            prev_prof = preview["current_profile"]
+
+            self.store.switch_profile(profile_id, preserve_enabled=preserve_enabled)
+            res = self._finalize_profile_activation(auto_deploy=auto_deploy)
+
+        enabled_added = len(preview["to_enable"])
+        enabled_removed = 0 if preserve_enabled else len(preview["to_disable"])
+        kept_enabled = len(preview["unchanged_enabled"]) + (
+            len(preview["to_disable"]) if preserve_enabled else 0
+        )
+        res["previous_profile_id"] = prev_prof["id"]
+        res["previous_profile_name"] = prev_prof["name"]
+        res["switch_summary"] = {
+            "mode": clean_mode,
+            "enabled_added": enabled_added,
+            "enabled_removed": enabled_removed,
+            "kept_enabled": kept_enabled,
+            "staged_preserved_count": preview["total_staged_mods"],
+            "unmanaged_preserved_count": preview["unmanaged_data_plugins_count"],
+        }
+        return res
 
     def auto_configure_games(
         self,
@@ -745,32 +826,33 @@ class VaultLinkApp:
         except (TypeError, ValueError):
             nexus_file_id = None
 
-        spec = get_game(cfg.active_game)
-        mod = self.store.create_mod(
-            name=mod_name,
-            staging_path=str(staging_dir),
-            version=str(metadata.get("version") or ""),
-            author=str(metadata.get("author") or ""),
-            summary=str(metadata.get("summary") or ""),
-            nexus_mod_id=nexus_mod_id,
-            nexus_file_id=nexus_file_id,
-            nexus_domain=str(metadata.get("nexus_domain") or spec.nexus_domain),
-            category=str(metadata.get("category") or ""),
-            picture_url=str(metadata.get("picture_url") or ""),
-            archive_path=str(archive_path),
-            enabled=True,
-            notes=str(metadata.get("notes") or ""),
-            files=staged_files,
-        )
+        with self._game_lock:
+            spec = get_game(cfg.active_game)
+            mod = self.store.create_mod(
+                name=mod_name,
+                staging_path=str(staging_dir),
+                version=str(metadata.get("version") or ""),
+                author=str(metadata.get("author") or ""),
+                summary=str(metadata.get("summary") or ""),
+                nexus_mod_id=nexus_mod_id,
+                nexus_file_id=nexus_file_id,
+                nexus_domain=str(metadata.get("nexus_domain") or spec.nexus_domain),
+                category=str(metadata.get("category") or ""),
+                picture_url=str(metadata.get("picture_url") or ""),
+                archive_path=str(archive_path),
+                enabled=True,
+                notes=str(metadata.get("notes") or ""),
+                files=staged_files,
+            )
 
-        if download_id:
-            dl = self.store.get_download(download_id)
-            if dl is not None:
-                dl["status"] = "installed"
-                saved_dl = self.store.upsert_download(dl)
-                self.broker.publish("download_update", saved_dl)
+            if download_id:
+                dl = self.store.get_download(download_id)
+                if dl is not None:
+                    dl["status"] = "installed"
+                    saved_dl = self.store.upsert_download(dl)
+                    self.broker.publish("download_update", saved_dl)
 
-        deploy_res = self._maybe_auto_deploy(cfg, force_deploy=auto_deploy)
+            deploy_res = self._maybe_auto_deploy(cfg, force_deploy=auto_deploy)
         payload = {
             "status": "installed",
             "mod": mod,
@@ -1075,6 +1157,7 @@ def _stream_multipart_upload(
         out_fp = None
         dest_path: Path | None = None
         field_chunks: list[bytes] = []
+        field_bytes = 0
 
         if is_file_part and saved_file_path is None:
             safe_name = sanitize_filename(filename or "upload.zip", fallback="upload.zip")
@@ -1091,6 +1174,9 @@ def _stream_multipart_upload(
                     if out_fp is not None:
                         out_fp.write(chunk)
                     elif not is_file_part and field_name:
+                        field_bytes += len(chunk)
+                        if field_bytes > MAX_MULTIPART_FIELD_BYTES:
+                            raise ValueError("Multipart form field exceeds maximum allowed size.")
                         field_chunks.append(chunk)
                     buf = buf[b_idx + len(newline_delim) :]
                     break
@@ -1102,6 +1188,9 @@ def _stream_multipart_upload(
                     if out_fp is not None:
                         out_fp.write(chunk)
                     elif not is_file_part and field_name:
+                        field_bytes += len(chunk)
+                        if field_bytes > MAX_MULTIPART_FIELD_BYTES:
+                            raise ValueError("Multipart form field exceeds maximum allowed size.")
                         field_chunks.append(chunk)
 
                 if not read_more():
@@ -1112,6 +1201,9 @@ def _stream_multipart_upload(
                         if out_fp is not None:
                             out_fp.write(tail)
                         elif not is_file_part and field_name:
+                            field_bytes += len(tail)
+                            if field_bytes > MAX_MULTIPART_FIELD_BYTES:
+                                raise ValueError("Multipart form field exceeds maximum allowed size.")
                             field_chunks.append(tail)
                         buf = b"--"
                     else:
@@ -1328,12 +1420,58 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
 
     # ---------- Response Helpers ----------
 
-    def _send_json(self, status: int, data: Any) -> None:
+    def _send_security_headers(self, *, include_csp: bool = False) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if include_csp:
+            self.send_header("Content-Security-Policy", _CSP_HEADER)
+
+    def _validate_request_origin(self) -> str | None:
+        """Enforce loopback Host header (DNS rebinding guard) and same-origin checks (CSRF guard).
+
+        Returns an error string if the request must be rejected with 403, or None if allowed.
+        """
+        host_hdr = self.headers.get("Host", "")
+        if host_hdr:
+            hostname = _extract_host_without_port(host_hdr)
+            if hostname not in _LOOPBACK_HOSTS:
+                return f"Forbidden Host header '{host_hdr}'. VaultLink only accepts local loopback requests."
+
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            return "Cross-site requests to VaultLink are forbidden."
+
+        origin_hdr = (self.headers.get("Origin") or "").strip()
+        if origin_hdr and origin_hdr.lower() != "null":
+            try:
+                parsed_origin = urllib.parse.urlparse(origin_hdr)
+            except ValueError:
+                return "Malformed Origin header."
+            orig_host = (parsed_origin.hostname or "").lower()
+            server_port = int(self.server.server_address[1])
+            orig_port = parsed_origin.port or (443 if parsed_origin.scheme == "https" else 80)
+            if (
+                parsed_origin.scheme not in ("http", "https")
+                or orig_host not in _LOOPBACK_HOSTS
+                or orig_port != server_port
+            ):
+                return f"Cross-origin request from '{origin_hdr}' is forbidden."
+        elif origin_hdr.lower() == "null":
+            return "Requests with 'Origin: null' are forbidden."
+
+        return None
+
+    def _send_json(self, status: int, data: Any, *, close_connection: bool = False) -> None:
         raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        if close_connection:
+            self.send_header("Connection", "close")
+            self.close_connection = True
+        self._send_security_headers(include_csp=False)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -1342,13 +1480,21 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache)
+        self._send_security_headers(include_csp=content_type.startswith("text/html"))
         self.end_headers()
         self.wfile.write(data)
 
-    def _send_error_json(self, status: int, message: str, **extra: Any) -> None:
+    def _send_error_json(
+        self,
+        status: int,
+        message: str,
+        *,
+        close_connection: bool = False,
+        **extra: Any,
+    ) -> None:
         payload: dict[str, Any] = {"error": message}
         payload.update(extra)
-        self._send_json(status, payload)
+        self._send_json(status, payload, close_connection=close_connection)
 
     def _read_json_body(self) -> dict[str, Any]:
         length_str = self.headers.get("Content-Length", "0")
@@ -1394,6 +1540,11 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+
+        origin_err = self._validate_request_origin()
+        if origin_err is not None:
+            self._send_error_json(403, origin_err, close_connection=True)
+            return
 
         try:
             if not path.startswith("/api/"):
@@ -1485,6 +1636,12 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/profiles":
             self._send_json(200, self.app.build_profiles_payload())
+            return
+
+        m_prof_prev = re.fullmatch(r"/api/profiles/(\d+)/preview", path)
+        if m_prof_prev:
+            profile_id = int(m_prof_prev.group(1))
+            self._send_json(200, self.app.preview_profile_switch(profile_id))
             return
 
         if path == "/api/status":
@@ -1766,7 +1923,8 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             profile_id = int(m_prof_sel.group(1))
             auto_deploy = body.get("auto_deploy") if "auto_deploy" in body else None
             auto_deploy_arg = bool(auto_deploy) if auto_deploy is not None else None
-            res = self.app.select_profile(profile_id, auto_deploy=auto_deploy_arg)
+            mode = str(body.get("mode") or "switch").strip().lower()
+            res = self.app.select_profile(profile_id, auto_deploy=auto_deploy_arg, mode=mode)
             self._send_json(200, res)
             return
 
@@ -2144,41 +2302,43 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/deploy":
-            cfg = self.app.config_mgr.get()
-            ignore_missing = bool(body.get("ignore_missing_dependencies", False))
-            dep_report = check_all_enabled_mods_dependencies(cfg, self.app.store)
-            if dep_report.get("has_missing") and not ignore_missing:
-                self._send_error_json(
-                    409,
-                    dep_report.get("summary") or "Missing dependencies detected across enabled mods.",
-                    missing_dependencies=True,
-                    dependency_report=dep_report,
+            with self.app._game_lock:
+                cfg = self.app.config_mgr.get()
+                ignore_missing = bool(body.get("ignore_missing_dependencies", False))
+                dep_report = check_all_enabled_mods_dependencies(cfg, self.app.store)
+                if dep_report.get("has_missing") and not ignore_missing:
+                    self._send_error_json(
+                        409,
+                        dep_report.get("summary") or "Missing dependencies detected across enabled mods.",
+                        missing_dependencies=True,
+                        dependency_report=dep_report,
+                    )
+                    return
+                res = deploy_mods(cfg, self.app.store)
+                self.app.broker.publish("deploy_complete", {"action": "deploy", **res})
+                self._send_json(
+                    200,
+                    {
+                        "deploy": res,
+                        "conflicts": detect_conflicts(self.app.store),
+                        "needs_deploy": self.app.needs_deploy(),
+                        "dependency_report": dep_report,
+                    },
                 )
-                return
-            res = deploy_mods(cfg, self.app.store)
-            self.app.broker.publish("deploy_complete", {"action": "deploy", **res})
-            self._send_json(
-                200,
-                {
-                    "deploy": res,
-                    "conflicts": detect_conflicts(self.app.store),
-                    "needs_deploy": self.app.needs_deploy(),
-                    "dependency_report": dep_report,
-                },
-            )
             return
 
         if path == "/api/purge":
-            cfg = self.app.config_mgr.get()
-            res = purge_deployments(cfg, self.app.store)
-            self.app.broker.publish("deploy_complete", {"action": "purge", **res})
-            self._send_json(
-                200,
-                {
-                    "purge": res,
-                    "needs_deploy": self.app.needs_deploy(),
-                },
-            )
+            with self.app._game_lock:
+                cfg = self.app.config_mgr.get()
+                res = purge_deployments(cfg, self.app.store)
+                self.app.broker.publish("deploy_complete", {"action": "purge", **res})
+                self._send_json(
+                    200,
+                    {
+                        "purge": res,
+                        "needs_deploy": self.app.needs_deploy(),
+                    },
+                )
             return
 
         if path == "/api/conflicts/override":
@@ -2271,6 +2431,8 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Invalid Content-Length header.") from exc
         if content_length <= 0:
             raise ValueError("Empty upload body.")
+        if content_length > MAX_UPLOAD_BYTES:
+            raise ValueError("Upload exceeds maximum allowed archive size.")
 
         cfg = self.app.config_mgr.get()
         downloads_dir = cfg.effective_downloads_dir()
@@ -2476,17 +2638,18 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
         if m_mod:
             mod_id = int(m_mod.group(1))
             delete_archive = parse_bool_param((qs.get("delete_archive") or ["0"])[0], default=False)
-            cfg = self.app.config_mgr.get()
-            res = uninstall_mod(mod_id, cfg, self.app.store, delete_archive=delete_archive)
-            self._send_json(
-                200,
-                {
-                    "result": res,
-                    "mods": self.app.store.list_mods(),
-                    "conflicts": detect_conflicts(self.app.store),
-                    "needs_deploy": self.app.needs_deploy(),
-                },
-            )
+            with self.app._game_lock:
+                cfg = self.app.config_mgr.get()
+                res = uninstall_mod(mod_id, cfg, self.app.store, delete_archive=delete_archive)
+                self._send_json(
+                    200,
+                    {
+                        "result": res,
+                        "mods": self.app.store.list_mods(),
+                        "conflicts": detect_conflicts(self.app.store),
+                        "needs_deploy": self.app.needs_deploy(),
+                    },
+                )
             return
 
         self._send_error_json(404, f"Unknown endpoint: {path}")

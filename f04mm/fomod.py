@@ -18,6 +18,8 @@ class FomodError(Exception):
 
 
 _XML_DECL_RE = re.compile(r"^\s*<\?xml\b[^>]*\?>", re.IGNORECASE)
+_XML_UNSAFE_DTD_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_MAX_FOMOD_XML_BYTES = 16 * 1024 * 1024  # 16 MiB safety cap
 _BOOL_TRUE = {"true", "1", "yes"}
 
 
@@ -61,13 +63,22 @@ def _decode_xml_bytes(raw: bytes) -> str:
 
 
 def _parse_xml_file(xml_path: Path) -> ET.Element:
-    """Read and parse an XML file robustly across encodings."""
+    """Read and parse an XML file robustly across encodings with DTD/entity expansion guards."""
     try:
+        st_size = xml_path.stat().st_size
+        if st_size > _MAX_FOMOD_XML_BYTES:
+            raise FomodError(f"FOMOD XML '{xml_path.name}' exceeds maximum safe size ({_MAX_FOMOD_XML_BYTES} bytes).")
         raw = xml_path.read_bytes()
+    except FomodError:
+        raise
     except OSError as exc:
         raise FomodError(f"Failed to read XML file '{xml_path}': {exc}") from exc
 
     text = _decode_xml_bytes(raw)
+    if _XML_UNSAFE_DTD_RE.search(text):
+        raise FomodError(
+            f"Rejected unsafe XML DTD/ENTITY declaration in '{xml_path.name}'."
+        )
     try:
         return ET.fromstring(text)
     except ET.ParseError as exc:

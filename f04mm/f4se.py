@@ -23,6 +23,7 @@ from .paths import (
     detect_game_version,
     find_case_insensitive,
     get_game_paths,
+    is_pe_large_address_aware,
     is_valid_game_dir,
     resolve_ci_subpath,
     resolve_game_paths,
@@ -283,6 +284,7 @@ def get_f4se_status(config: AppConfig) -> dict[str, Any]:
             "managed_by_vaultlink": False,
             "installed_at": "",
             "fo3_anniversary_warning": False,
+            "laa_4gb_patched": None,
         }
 
     game_ver_info = detect_game_version(paths.game_exe, game_id=spec.id)
@@ -316,6 +318,11 @@ def get_f4se_status(config: AppConfig) -> dict[str, Any]:
 
     # Special FO3 Steam 1.7.0.4+ check: FOSE does not work until Anniversary Patcher downgrades to 1.7.0.3
     fo3_anniversary_warning = _is_fo3_anniversary_version(spec, game_version)
+    laa_4gb_patched = (
+        is_pe_large_address_aware(paths.game_exe)
+        if spec.id in ("newvegas", "fallout3")
+        else None
+    )
 
     scripts_installed = False
     if spec.se_script_prefix:
@@ -389,6 +396,7 @@ def get_f4se_status(config: AppConfig) -> dict[str, Any]:
         "managed_by_vaultlink": managed,
         "installed_at": str(manifest.get("installed_at", "")) if managed and manifest else "",
         "fo3_anniversary_warning": fo3_anniversary_warning,
+        "laa_4gb_patched": laa_4gb_patched,
     }
 
 

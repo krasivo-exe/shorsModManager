@@ -20,6 +20,7 @@ from .paths import (
     detect_game_version,
     get_app_paths,
     is_valid_game_dir,
+    resolve_ci_subpath,
     resolve_game_paths,
 )
 
@@ -295,6 +296,21 @@ def build_local_profile(config: AppConfig, store: StateStore) -> dict[str, Any]:
                     installed_plugins.add(entry.name.lower())
         except OSError:
             pass
+        # Also include manually installed Script Extender plugin files (DLLs, Address Library .bin)
+        if spec.se_plugins_dir:
+            se_pdir = resolve_ci_subpath(paths.data_dir, *spec.se_plugins_dir)
+            if se_pdir.is_dir():
+                try:
+                    for entry in se_pdir.iterdir():
+                        if entry.is_file() or entry.is_symlink():
+                            installed_staged_files.add(entry.name.lower())
+                            installed_mod_names.append(entry.stem)
+                except OSError:
+                    pass
+
+    has_ttw = spec.id == "newvegas" and (
+        "taleoftwowastelands.esm" in installed_plugins or "fallout3.esm" in installed_plugins
+    )
 
     return {
         "game_id": spec.id,
@@ -323,6 +339,7 @@ def build_local_profile(config: AppConfig, store: StateStore) -> dict[str, Any]:
         "installed_mod_names": installed_mod_names,
         "installed_plugins": installed_plugins,
         "installed_staged_files": installed_staged_files,
+        "has_ttw": has_ttw,
     }
 
 
@@ -628,6 +645,46 @@ def _score_file_for_profile(
             elif mentions_ae:
                 score -= 65
                 warnings.append("Targets Skyrim AE (1.6+), you are on 1.5.97")
+    elif spec.id == "starfield":
+        short_ver = str(profile.get("short_version") or "")
+        sf_versions_found = re.findall(r"\b(1\.(?:7|8|9|10|11|12|13|14|15|16|17)\.\d{1,4})\b", low)
+        if sf_versions_found and short_ver and re.fullmatch(r"1\.\d+\.\d+", short_ver):
+            user_tuple = tuple(int(x) for x in short_ver.split(".")[:3])
+            if short_ver in sf_versions_found:
+                score += 55
+                reasons.append(f"Matches Starfield v{short_ver}")
+            elif any(
+                re.search(rf"\b{re.escape(v)}\s*(?:\+|and\s+(?:up|newer|above|higher)\b)", low)
+                and user_tuple >= tuple(int(x) for x in v.split(".")[:3])
+                for v in sf_versions_found
+            ):
+                score += 40
+                reasons.append(f"Supports Starfield v{short_ver}")
+            else:
+                uniq_vers = ", ".join(dict.fromkeys(sf_versions_found))
+                score -= 28
+                warnings.append(f"Targets Starfield ({uniq_vers}), you are on {short_ver}")
+    elif spec.id == "newvegas":
+        mentions_ttw = bool(re.search(r"\b(ttw|tale\s+of\s+two\s+wastelands)\b", low))
+        mentions_fnv_only = bool(re.search(r"\b(fnv\s+only|non[- ]?ttw|without\s+ttw)\b", low))
+        if profile.get("has_ttw"):
+            if mentions_ttw and not mentions_fnv_only:
+                score += 45
+                reasons.append("Built for Tale of Two Wastelands (TTW)")
+            elif mentions_fnv_only:
+                score -= 25
+                warnings.append("Non-TTW variant (Tale of Two Wastelands detected)")
+        else:
+            if mentions_ttw and not mentions_fnv_only:
+                score -= 45
+                warnings.append("Targets Tale of Two Wastelands (TTW not detected)")
+            elif mentions_fnv_only:
+                score += 20
+                reasons.append("Standard Fallout: New Vegas variant")
+    elif spec.id == "fallout3":
+        if re.search(r"\b(ttw|tale\s+of\s+two\s+wastelands)\b", low):
+            score -= 35
+            warnings.append("Targets Tale of Two Wastelands (FNV), not standalone Fallout 3")
 
     # 3. DLC matching
     mentions_all_dlc = bool(re.search(r"\b(all\s*dlcs?|goty|complete\s*edition|full\s*dlc)\b", low))

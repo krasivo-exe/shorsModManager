@@ -2802,6 +2802,115 @@ select.input optgroup {
 }
 
 /* Confirm Dialog */
+.mods-profile-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+
+.mods-profile-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.profile-safety-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: rgba(52, 211, 153, 0.08);
+  border: 1px solid var(--emerald-border);
+  color: var(--text);
+  font-size: 12.4px;
+  line-height: 1.45;
+}
+
+.profile-safety-banner svg {
+  color: var(--emerald);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.profile-switch-summary-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.profile-switch-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.profile-diff-col {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.profile-diff-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 12.4px;
+}
+
+.profile-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 170px;
+  overflow-y: auto;
+  font-size: 12.1px;
+}
+
+.profile-diff-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+}
+
+.profile-diff-item.is-add {
+  border-left: 3px solid var(--emerald);
+}
+
+.profile-diff-item.is-off {
+  border-left: 3px solid var(--amber);
+}
+
+.profile-diff-item.is-keep {
+  border-left: 3px solid var(--blue);
+}
+
+@media (max-width: 760px) {
+  .profile-switch-diff-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .confirm-check {
   display: flex;
   align-items: center;

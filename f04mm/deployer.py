@@ -259,7 +259,13 @@ def _restore_vanilla_backup(backup_path_str: str, target_path: Path, backup_root
         return False
 
 
-def _is_deployment_intact(target_path: Path, source_path: Path, method: str) -> bool:
+def _is_deployment_intact(
+    target_path: Path,
+    source_path: Path,
+    method: str,
+    *,
+    ignore_plugin_mtime: bool = False,
+) -> bool:
     """Verify an existing deployed file on disk still matches source and method."""
     if not source_path.is_file():
         return False
@@ -283,10 +289,50 @@ def _is_deployment_intact(target_path: Path, source_path: Path, method: str) -> 
         try:
             st_t = target_path.stat()
             st_s = source_path.stat()
-            return st_t.st_size == st_s.st_size and int(st_t.st_mtime) == int(st_s.st_mtime)
+            if st_t.st_size != st_s.st_size:
+                return False
+            if ignore_plugin_mtime and target_path.suffix.lower() in (".esm", ".esl", ".esp"):
+                return True
+            return int(st_t.st_mtime) == int(st_s.st_mtime)
         except OSError:
             return False
     return False
+
+
+def detect_unmanaged_data_plugins(config: AppConfig, store: StateStore) -> list[str]:
+    """Return non-official, non-VaultLink-managed plugin filenames currently in Data/.
+
+    Used to show users which manually installed plugins exist in Data/ and are
+    guaranteed untouched when switching VaultLink profiles.
+    """
+    spec = get_game(config.active_game)
+    paths = resolve_game_paths(config.install_path, config.proton_prefix, game_id=spec.id)
+    if paths is None or not paths.data_dir.is_dir():
+        return []
+
+    official_lower = {m.lower() for m in spec.official_masters}
+    cc_prefixes = tuple(p.lower() for p in spec.creation_club_prefixes)
+    managed_lower = {
+        Path(str(r.get("norm_path") or "")).name.lower()
+        for r in store.list_deployed_files()
+        if str(r.get("norm_path") or "").endswith((".esm", ".esl", ".esp"))
+    }
+    unmanaged: list[str] = []
+    try:
+        for entry in sorted(paths.data_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not (entry.is_file() or entry.is_symlink()):
+                continue
+            if entry.suffix.lower() not in (".esm", ".esl", ".esp"):
+                continue
+            low = entry.name.lower()
+            if low in official_lower or low in managed_lower:
+                continue
+            if cc_prefixes and any(low.startswith(pref) for pref in cc_prefixes):
+                continue
+            unmanaged.append(entry.name)
+    except OSError:
+        return []
+    return unmanaged
 
 
 def _sync_plugins_after_deploy(
@@ -334,6 +380,8 @@ def deploy_mods(config: AppConfig, store: StateStore) -> dict[str, Any]:
     kept_entries: dict[str, dict[str, Any]] = {}
     dirs_to_prune: set[Path] = set()
 
+    spec = get_game(config.active_game)
+    ignore_plugin_mtime = spec.load_order_mode == "timestamp"
     for norm_path, prev in prev_by_norm.items():
         prev_target = data_dir / prev["target_rel_path"]
         prev_backup = str(prev.get("backup_path", ""))
@@ -352,7 +400,12 @@ def deploy_mods(config: AppConfig, store: StateStore) -> dict[str, Any]:
             int(prev["mod_id"]) == int(want["mod_id"])
             and str(prev["source_path"]) == str(want_source)
             and str(prev["method"]) == effective_method
-            and _is_deployment_intact(prev_target, want_source, effective_method)
+            and _is_deployment_intact(
+                prev_target,
+                want_source,
+                effective_method,
+                ignore_plugin_mtime=ignore_plugin_mtime,
+            )
         )
         if same_deployment:
             kept_entries[norm_path] = prev

@@ -56,14 +56,18 @@ def is_local_app_url(url: str, app_url: str) -> bool:
 
 
 def open_external_url(url: str) -> bool:
-    """Open an external link (e.g. Nexus Mods) in the user's default system browser."""
-    if not url:
+    """Open an external HTTP(S) link (e.g. Nexus Mods) in the user's default system browser."""
+    raw = (url or "").strip()
+    if not raw or any(ch in raw for ch in ("\r", "\n", "\x00")) or raw.startswith("-"):
+        return False
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         return False
     xdg_open = shutil.which("xdg-open")
     if xdg_open:
         try:
             subprocess.Popen(
-                [xdg_open, url],
+                [xdg_open, raw],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
@@ -72,7 +76,7 @@ def open_external_url(url: str) -> bool:
         except OSError:
             pass
     try:
-        return bool(webbrowser.open(url))
+        return bool(webbrowser.open(raw))
     except Exception:
         return False
 

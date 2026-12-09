@@ -19,14 +19,16 @@ Vortex runs through Wine/Proton and frequently breaks on Linux with broken symli
 
 ## Features
 - **Standalone Native Desktop Window**: Opens in its own OS window with its own icon, taskbar entry, and lifecycle (closing the window cleanly stops the app). External Nexus links automatically open in your system browser so your Nexus login & `nxm://` downloads work seamlessly.
-- **Install Location & Proton Prefix Management**: Auto-discovers Fallout 4 across native Steam, Flatpak Steam, Snap Steam, and custom `libraryfolders.vdf` libraries — or lets you browse/enter your install path and stores it persistently (`~/.config/f04mm/config.json`).
-- **9-Point Linux Modding Readiness Checker & One-Click Auto-Fixer**:
-  - Verifies `Fallout4.exe`, `Data/`, and game edition (Pre-Next-Gen `1.10.163` vs Next-Gen `1.10.980+`).
-  - Locates and creates Proton prefix config directories (`compatdata/377160/pfx/...`).
-  - Patches `Fallout4Custom.ini` (`[Archive]` `bInvalidateOlderFiles=1`, `sResourceDataDirsFinal=`) and `Fallout4Prefs.ini` (`[Launcher]` `bEnableFileSelection=1`) with automatic timestamped backups while preserving comments and custom settings.
-  - Creates and manages `AppData/Local/Fallout4/plugins.txt` & `loadorder.txt` with optional **Read-Only lock** so Fallout 4 under Proton doesn't reset your load order.
-  - Detects & merges Linux **case-colliding directories** (`Textures/` vs `textures/`, `Meshes/` vs `meshes/`, etc.).
-  - Checks F4SE (`f4se_loader.exe`), deployment filesystem compatibility, and `nxm://` protocol registration.
+- **Full Multi-Game Bethesda Support & Scan All Games Modal**: Auto-discovers **Fallout 4**, **Skyrim SE/AE (incl. GOG)**, **Fallout: New Vegas**, **Fallout 3 / GOTY**, **Skyrim LE**, and **Starfield** across native Steam, Flatpak Steam, Snap Steam, Heroic/GOG, and custom `libraryfolders.vdf` libraries — with 1-click multi-game setup and automatic `nxm://` game routing.
+- **Non-Destructive Per-Game Mod Profile Switcher**:
+  - Maintain unlimited isolated profiles per game (mod enablement, priority order, per-file conflict overrides, and plugin load order) without duplicating staged mod files on disk.
+  - **Never wipes existing mods**: Switching profiles never deletes staged mods, archives, or manually installed files in `Data/`. Your active profile is auto-saved before switching, a **Safe Switch Preview** shows exact `+enabled / -deactivated` diffs, you can choose **Switch & Keep Current Mods** to merge active mods without disabling anything, and a 1-click **Switch Back** button lets you revert immediately.
+- **Game-Tailored Linux Modding Readiness Checker & One-Click Auto-Fixer**:
+  - Verifies game executable, `Data/`, DLCs, Creation Club bundles, and game edition (FO4 Pre-Next-Gen `1.10.163` vs Next-Gen `1.10.980+`, Skyrim SE `1.5.97` vs AE `1.6.1170` vs GOG `1.6.1179`, FO3 `1.7.0.4` Anniversary Patcher warning, Starfield `1.12.30+` native `Plugins.txt`).
+  - **Fallout 3 & Fallout: New Vegas**: 1-click **BSA Redirection** (generates valid `ArchiveInvalidationInvalidated!.bsa`, updates `SArchiveList` & `bLoadFaceGenHeadEGTFiles=1`), PE **4GB Patch (`LARGE_ADDRESS_AWARE`)** detection, FO3 multi-core freeze fix (`bUseThreadedAI=1`, `iNumHWThreads=2`), and NVSE stability plugin detection (JIP LN NVSE, JohnnyGuitar, NVTF, Mod Limit Fix).
+  - **Skyrim LE & SE/AE**: 1-click **SKSE.ini** memory patch for Classic Skyrim LE, Address Library & SSE Engine Fixes detection, and `Skyrim.ccc` + ESL (`FE`) support.
+  - **Starfield**: `StarfieldCustom.ini` archive invalidation, `StarfieldPrefs.ini` `bEnableVSync` & borderless fullscreen handling, Medium (`FD`) & shifted Light (`FE`) master slots, `Plugins.txt` case deduplication, and safe backup/migration of stray loose files in `Documents/My Games/Starfield/Data`.
+  - Locates and creates Proton prefix config directories, detects & merges Linux **case-colliding directories** (`Textures/` vs `textures/`), manages Script Extenders (`F4SE`, `SKSE64`, `xNVSE`, `FOSE`, `SKSE`, `SFSE`), and registers the Linux `nxm://` protocol handler.
 - **Nexus Mods Integration (Free & Premium Accounts)**:
   - Log in securely with your **Nexus Personal API Key** (shows username, Premium/Free status, and live hourly/daily API rate limits).
   - Paste any **Nexus Mod URL**, **Mod ID**, or **`nxm://` URI** to inspect mod details and categorized files.

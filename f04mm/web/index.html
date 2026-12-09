@@ -22,7 +22,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-title">VAULTLINK</div>
-          <div class="brand-sub"><span id="brand-game-short">FO4</span> · Linux <span id="app-version" class="mono">v1.1.0</span></div>
+          <div class="brand-sub"><span id="brand-game-short">FO4</span> · Linux <span id="app-version" class="mono">v1.2.0</span></div>
         </div>
       </div>
 
@@ -443,12 +443,13 @@
               <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
                 <label class="checkbox-label" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
                   <input id="display-vsync" type="checkbox" checked />
-                  <span>VSync (<code class="mono">iPresentInterval</code>)</span>
+                  <span id="display-vsync-label">VSync (<code class="mono">iPresentInterval</code>)</span>
                 </label>
                 <span id="display-ini-path-hint" class="muted mono" style="font-size:12px;"></span>
               </div>
               <button id="btn-display-save" class="btn btn-primary" type="button">Save Display Settings</button>
             </div>
+            <div id="display-mode-note" class="muted small hidden" style="margin-top:8px;"></div>
           </div>
 
           <div class="card">
@@ -493,6 +494,20 @@
 
         <!-- ================= TAB 2: MODS ================= -->
         <section id="tab-mods" class="tab-panel">
+          <div id="mods-profile-bar" class="mods-profile-bar">
+            <div class="mods-profile-bar-left">
+              <span class="pill pill-ok">Profile</span>
+              <strong id="mods-active-profile-name">Default</strong>
+              <span id="mods-active-profile-stats" class="pill pill-muted mono">0/0 enabled</span>
+              <span class="muted small">Staged mods &amp; manually installed Data/ files are never deleted when switching profiles.</span>
+            </div>
+            <div class="btn-group">
+              <button id="btn-mods-profile-undo" class="btn btn-amber btn-sm hidden" type="button" title="Switch back to your previous profile">↶ Switch Back</button>
+              <button id="btn-mods-profile-clone" class="btn btn-secondary btn-sm" type="button" title="Clone current profile so you can experiment safely">Clone Profile</button>
+              <button id="btn-mods-profile-manage" class="btn btn-secondary btn-sm" type="button">Switch / Manage Profiles</button>
+            </div>
+          </div>
+
           <div id="mods-deploy-banner" class="alert-banner alert-warn hidden">
             <div class="alert-banner-body">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
@@ -1060,6 +1075,16 @@
         <button class="icon-btn modal-close" data-close-modal="modal-profiles" type="button" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
+        <div class="profile-safety-banner">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+          <div>
+            <strong>Non-Destructive Profile Switching:</strong> Switching or creating profiles <strong>never deletes</strong> your staged mods, downloads, or manually installed files in <code class="mono">Data/</code>. Your current profile is automatically saved before switching, and you can choose to keep active mods enabled or switch back in one click.
+          </div>
+        </div>
+
         <form id="profile-create-form" class="profile-create-card">
           <div class="profile-create-title">Create New Profile</div>
           <div class="profile-create-grid">
@@ -1070,8 +1095,8 @@
             <div class="form-field">
               <label for="profile-create-source">Starting Mod Setup</label>
               <select id="profile-create-source" class="input">
-                <option value="__current__">Clone Current Profile</option>
-                <option value="__blank__">Blank Profile (All Mods Disabled)</option>
+                <option value="__current__">Clone Current Profile (Keep Active Mods)</option>
+                <option value="__blank__">Clean Slate (Starts Disabled — Keeps All Installed Mods)</option>
               </select>
             </div>
           </div>
@@ -1126,6 +1151,29 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-secondary" data-close-modal="modal-games-scan" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL 4E: SAFE PROFILE SWITCH PREVIEW ================= -->
+  <div id="modal-profile-switch" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-profile-switch-title">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-profile-switch-title">Switch Profile Safely</h3>
+          <p id="modal-profile-switch-subtitle" class="muted small">Review what will change before switching profiles. No installed mod files are ever deleted.</p>
+        </div>
+        <button class="icon-btn modal-close" data-close-modal="modal-profile-switch" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="profile-switch-body"></div>
+      <div class="modal-footer" id="profile-switch-footer">
+        <label class="f4se-inline-check flex-1">
+          <input id="profile-switch-deploy-now" type="checkbox" />
+          <span>Deploy changes to <code class="mono">Data/</code> immediately</span>
+        </label>
+        <button class="btn btn-secondary" data-close-modal="modal-profile-switch" type="button">Cancel</button>
+        <button id="btn-profile-switch-merge" class="btn btn-secondary" type="button" title="Switch to this profile while keeping all of your currently active mods turned on">Switch &amp; Keep Current Mods</button>
+        <button id="btn-profile-switch-apply" class="btn btn-primary" type="button">Switch Profile</button>
       </div>
     </div>
   </div>

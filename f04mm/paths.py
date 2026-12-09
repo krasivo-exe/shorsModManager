@@ -343,6 +343,32 @@ def detect_game_version(game_exe: Path, game_id: str = DEFAULT_GAME_ID) -> dict[
     return info
 
 
+def is_pe_large_address_aware(game_exe: Path) -> bool | None:
+    """Return True if a Windows PE executable has IMAGE_FILE_LARGE_ADDRESS_AWARE (0x0020) set.
+
+    Used to detect whether 32-bit Bethesda games (Fallout: New Vegas, Fallout 3) have the 4GB Patch applied.
+    Returns None if the file cannot be read or does not contain a standard PE COFF header.
+    """
+    if not game_exe.is_file():
+        return None
+    try:
+        with game_exe.open("rb") as fh:
+            dos = fh.read(64)
+            if len(dos) < 64 or dos[:2] != b"MZ":
+                return None
+            pe_offset = struct.unpack_from("<I", dos, 60)[0]
+            if pe_offset <= 0 or pe_offset > 16 * 1024 * 1024:
+                return None
+            fh.seek(pe_offset)
+            pe_hdr = fh.read(24)
+            if len(pe_hdr) < 24 or pe_hdr[:4] != b"PE\x00\x00":
+                return None
+            characteristics = struct.unpack_from("<H", pe_hdr, 22)[0]
+            return bool(characteristics & 0x0020)
+    except (OSError, struct.error):
+        return None
+
+
 def discover_game_installs(
     game_id: str = DEFAULT_GAME_ID,
     libraries: Iterable[Path] | None = None,

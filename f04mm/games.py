@@ -57,6 +57,8 @@ class GameSpec:
     base_ini_name: str = ""
     archive_invalidation_target: str = "custom_ini"  # "custom_ini" | "base_ini" | "none"
     archive_invalidation_ini: dict[str, dict[str, str]] = field(default_factory=dict)
+    bsa_redirection_supported: bool = False
+    bsa_default_archive_list: tuple[str, ...] = ()
     launcher_file_selection_required: bool = True
 
     # Plugin / load order engine
@@ -270,7 +272,7 @@ GAMES: dict[str, GameSpec] = {
         se_steam_loader_dll="skse64_steam_loader.dll",
         se_dll_regex=r"^skse64_(\d+)_(\d+)_(\d+)\.dll$",
         se_archive_ver_regex=r"skse64_(\d+)_(\d+)_(\d+)",
-        se_silverlock_link_regex=r"skse64_\d+_\d+_\d+\.(?:7z|zip)",
+        se_silverlock_link_regex=r"skse64_\d+_\d+_\d+(?:_[a-z0-9]+)?\.(?:7z|zip)",
         se_plugins_dir=("SKSE", "Plugins"),
         se_script_prefix="skse",
         se_silverlock_url="https://skse.silverlock.org/",
@@ -313,8 +315,20 @@ GAMES: dict[str, GameSpec] = {
             "Archive": {
                 "bInvalidateOlderFiles": "1",
                 "SInvalidationFile": "",
-            }
+            },
+            "General": {
+                "bLoadFaceGenHeadEGTFiles": "1",
+            },
         },
+        bsa_redirection_supported=True,
+        bsa_default_archive_list=(
+            "Fallout - Textures.bsa",
+            "Fallout - Textures2.bsa",
+            "Fallout - Meshes.bsa",
+            "Fallout - Voices1.bsa",
+            "Fallout - Sound.bsa",
+            "Fallout - Misc.bsa",
+        ),
         launcher_file_selection_required=False,
         load_order_mode="timestamp",
         plugins_txt_name="plugins.txt",
@@ -399,8 +413,20 @@ GAMES: dict[str, GameSpec] = {
             "Archive": {
                 "bInvalidateOlderFiles": "1",
                 "SInvalidationFile": "",
-            }
+            },
+            "General": {
+                "bLoadFaceGenHeadEGTFiles": "1",
+            },
         },
+        bsa_redirection_supported=True,
+        bsa_default_archive_list=(
+            "Fallout - Textures.bsa",
+            "Fallout - Meshes.bsa",
+            "Fallout - Voices.bsa",
+            "Fallout - Sound.bsa",
+            "Fallout - MenuVoices.bsa",
+            "Fallout - Misc.bsa",
+        ),
         launcher_file_selection_required=False,
         load_order_mode="timestamp",
         plugins_txt_name="plugins.txt",
@@ -434,7 +460,7 @@ GAMES: dict[str, GameSpec] = {
         se_full_name="Fallout Script Extender",
         se_loader_exe="fose_loader.exe",
         se_steam_loader_dll="fose_steam_loader.dll",
-        se_dll_regex=r"^fose_(\d+)_(\d+)(?:_(\d+))?(?:ng)?\.dll$",
+        se_dll_regex=r"^fose_(\d+)_(\d+)(?:_(\d+))?(?:b|ng)?\.dll$",
         se_archive_ver_regex=r"fose[_\-v]*(\d+)[._](\d+)(?:[._]?b?(\d+))?",
         se_silverlock_link_regex=r"fose_v?\d+[^\"']*\.(?:7z|zip)",
         se_plugins_dir=("FOSE", "Plugins"),
@@ -679,6 +705,8 @@ def detect_edition(spec: GameSpec, version: str) -> str:
         return f"Fallout 4 ({version})"
 
     if spec.id == "skyrimse":
+        if (major, minor, build) == (1, 6, 1179):
+            return f"Anniversary / GOG ({major}.{minor}.{build})"
         if (major, minor) >= (1, 6):
             return f"Anniversary / AE ({major}.{minor}.{build})"
         if (major, minor, build) == (1, 5, 97):
@@ -720,6 +748,7 @@ def game_spec_to_dict(spec: GameSpec) -> dict[str, Any]:
         "prefs_ini_name": spec.prefs_ini_name,
         "base_ini_name": spec.base_ini_name,
         "archive_invalidation_target": spec.archive_invalidation_target,
+        "bsa_redirection_supported": spec.bsa_redirection_supported,
         "load_order_mode": spec.load_order_mode,
         "plugins_txt_name": spec.plugins_txt_name,
         "plugins_txt_uses_asterisk": spec.plugins_txt_uses_asterisk,
