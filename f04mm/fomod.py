@@ -521,7 +521,12 @@ def _copy_single_file(
         staging_dir, dest_parts, normalize_case=normalize_case
     )
     dest_file.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src_file, dest_file)
+    try:
+        if dest_file.exists() or dest_file.is_symlink():
+            dest_file.unlink()
+        os.link(str(src_file), str(dest_file))
+    except OSError:
+        shutil.copy2(src_file, dest_file)
     size = dest_file.stat().st_size
     norm = normalize_rel_path(rel_posix)
     staged[norm] = (rel_posix, norm, size)

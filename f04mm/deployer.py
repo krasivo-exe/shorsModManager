@@ -371,6 +371,20 @@ def deploy_mods(config: AppConfig, store: StateStore) -> dict[str, Any]:
     conflict_count = sum(1 for provs in providers_by_norm.values() if len(provs) > 1)
 
     # 2. Diff against previously deployed files
+    # Pre-check cross-filesystem hardlink upfront to avoid churning symlinks on every deploy (e.g. SteamOS SD cards)
+    exdev_warned = False
+    if effective_method == "hardlink":
+        try:
+            staging_root = config.effective_staging_dir()
+            if staging_root.stat().st_dev != data_dir.stat().st_dev:
+                effective_method = "symlink"
+                warnings.append(
+                    "Hardlink requested across different filesystems (EXDEV); using symlinks instead."
+                )
+                exdev_warned = True
+        except OSError:
+            pass
+
     prev_rows = store.list_deployed_files()
     prev_by_norm: dict[str, dict[str, Any]] = {str(r["norm_path"]): r for r in prev_rows}
 
@@ -419,7 +433,6 @@ def deploy_mods(config: AppConfig, store: StateStore) -> dict[str, Any]:
     # 3. Deploy desired files
     new_entries: list[dict[str, Any]] = []
     now = utc_now()
-    exdev_warned = False
 
     for norm_path in sorted(desired.keys()):
         if norm_path in kept_entries:
@@ -458,7 +471,12 @@ def deploy_mods(config: AppConfig, store: StateStore) -> dict[str, Any]:
                 if not backup_path_str:
                     backup_path_str = str(bp)
             else:
-                shutil.move(str(target_path), str(bp))
+                try:
+                    shutil.move(str(target_path), str(bp))
+                except OSError as exc:
+                    raise DeployError(
+                        f"Failed to back up vanilla file '{target_path}' -> '{bp}': {exc}"
+                    ) from exc
                 backup_path_str = str(bp)
                 backed_up_count += 1
 
@@ -466,13 +484,25 @@ def deploy_mods(config: AppConfig, store: StateStore) -> dict[str, Any]:
 
         used_method = effective_method
         if effective_method == "symlink":
-            os.symlink(str(src_path), str(target_path))
+            try:
+                os.symlink(str(src_path), str(target_path))
+            except OSError as exc:
+                raise DeployError(
+                    f"Failed to create symlink '{target_path}' -> '{src_path}': {exc}. "
+                    "If your game library is on an exFAT/FAT32 SD card or USB drive, switch Deploy Method to 'copy' in Settings (or use ext4)."
+                ) from exc
         elif effective_method == "hardlink":
             try:
                 os.link(str(src_path), str(target_path))
             except OSError as exc:
                 if exc.errno == errno.EXDEV:
-                    os.symlink(str(src_path), str(target_path))
+                    try:
+                        os.symlink(str(src_path), str(target_path))
+                    except OSError as sym_exc:
+                        raise DeployError(
+                            f"Cross-filesystem fallback symlink failed for '{target_path}': {sym_exc}. "
+                            "Switch Deploy Method to 'copy' in Settings if using exFAT/FAT32."
+                        ) from sym_exc
                     used_method = "symlink"
                     effective_method = "symlink"
                     if not exdev_warned:
@@ -485,7 +515,12 @@ def deploy_mods(config: AppConfig, store: StateStore) -> dict[str, Any]:
                         f"Failed to hardlink '{src_path}' -> '{target_path}': {exc}"
                     ) from exc
         elif effective_method == "copy":
-            shutil.copy2(str(src_path), str(target_path))
+            try:
+                shutil.copy2(str(src_path), str(target_path))
+            except OSError as exc:
+                raise DeployError(
+                    f"Failed to copy '{src_path}' -> '{target_path}': {exc}"
+                ) from exc
 
         new_entries.append(
             {

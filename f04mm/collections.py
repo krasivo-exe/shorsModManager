@@ -13,7 +13,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
@@ -180,6 +179,21 @@ query GetCollectionRevision(
   }
 }
 """
+
+
+def _make_item_key(item: dict[str, Any]) -> str:
+    """Return a stable, manifest-order-independent identity key for a collection item."""
+    src = str(item.get("source_type") or "nexus").strip().lower()
+    mid = item.get("nexus_mod_id")
+    fid = item.get("nexus_file_id")
+    if src == "nexus" and mid and fid:
+        return f"nexus:{int(mid)}:{int(fid)}"
+    ext_url = str(item.get("external_url") or "").strip().lower()
+    if ext_url:
+        return f"ext:{ext_url}"
+    name = str(item.get("mod_name") or item.get("name") or "").strip().lower()
+    fname = str(item.get("file_name") or "").strip().lower()
+    return f"{src}:{name}:{fname}"
 
 
 def _safe_int(val: Any, default: int = 0) -> int:
@@ -1049,6 +1063,7 @@ class CollectionManager:
         items.sort(key=lambda x: (x["phase"], 1 if x["optional"] else 0, x["item_index"]))
         for new_idx, it in enumerate(items):
             it["item_index"] = new_idx
+            it["item_key"] = _make_item_key(it)
         return items
 
     def _download_and_extract_manifest(
@@ -1092,8 +1107,11 @@ class CollectionManager:
                     out_f.write(chunk)
             extract_archive(archive_path, extract_dir)
             manifest = parse_collection_manifest(extract_dir)
+            # Remove the temporary manifest archive once extracted to save disk space
+            archive_path.unlink(missing_ok=True)
             return manifest, "Loaded collection.json (includes FOMOD choices, phases, and conflict rules)."
         except (ArchiveError, ValueError, OSError, urllib.error.URLError) as exc:
+            archive_path.unlink(missing_ok=True)
             return None, f"Manifest archive could not be extracted ({exc}); using GraphQL mod list with default FOMOD options."
 
     def browse_collections(
@@ -1192,6 +1210,24 @@ class CollectionManager:
         optional_size = sum(int(i.get("size_bytes") or 0) for i in opt_items)
         total_size = _safe_int(cr.get("totalSize"), required_size + optional_size)
 
+        # Estimate free disk space on staging drive (2x archive size recommended for download + staging)
+        disk_space: dict[str, Any] = {"free_bytes": None, "low_space": False, "path": ""}
+        try:
+            staging_p = target_cfg.effective_staging_dir()
+            du = shutil.disk_usage(staging_p)
+            disk_space = {
+                "free_bytes": int(du.free),
+                "total_bytes": int(du.total),
+                "recommended_bytes": int(required_size * 2),
+                "low_space": bool(required_size > 0 and du.free < required_size * 2),
+                "path": str(staging_p),
+            }
+        except OSError:
+            pass
+
+        # Strip raw fomod_choices_json from inspect preview items
+        public_items = [{k: v for k, v in it.items() if k != "fomod_choices_json"} for it in items]
+
         return {
             "parsed": parsed,
             "is_premium": self._is_premium(cfg),
@@ -1202,6 +1238,7 @@ class CollectionManager:
             "manifest_loaded": manifest is not None,
             "manifest_note": manifest_note,
             "compatibility": compat,
+            "disk_space": disk_space,
             "collection": {
                 "id": _safe_int(coll_meta.get("id")),
                 "slug": str(coll_meta.get("slug") or slug),
@@ -1232,11 +1269,39 @@ class CollectionManager:
                 "total_size": total_size,
                 "web_url": collection_web_url(actual_domain, str(coll_meta.get("slug") or slug), rev_num),
             },
-            "items": items,
+            "items": public_items,
         }
 
-    def _decorate_collection(self, rec: dict[str, Any], items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        out = dict(rec)
+    def _decorate_item(self, it: dict[str, Any]) -> dict[str, Any]:
+        d_it = {k: v for k, v in it.items() if k != "fomod_choices_json"}
+        d_it["optional"] = bool(it.get("optional"))
+        d_it["selected"] = bool(it.get("selected"))
+        d_it["has_fomod_choices"] = bool(it.get("fomod_choices_json"))
+        d_it["item_key"] = _make_item_key(it)
+        with self._lock:
+            d_it["bytes_per_sec"] = int(self._item_speeds.get(int(it["id"]), 0.0))
+        sz = int(it.get("size_bytes") or 0)
+        dl_b = int(it.get("bytes_downloaded") or 0)
+        if it.get("status") in ("installed", "skipped"):
+            d_it["percent"] = 100.0
+        elif sz > 0:
+            d_it["percent"] = round(min(100.0, (dl_b / sz) * 100.0), 1)
+        else:
+            d_it["percent"] = 0.0
+        return d_it
+
+    def _decorate_collection(
+        self,
+        rec: dict[str, Any],
+        items: list[dict[str, Any]] | None = None,
+        *,
+        include_items: bool = True,
+    ) -> dict[str, Any]:
+        out = {
+            k: v
+            for k, v in rec.items()
+            if k not in ("mod_rules_json", "game_versions_json")
+        }
         cid = out["id"]
         with self._lock:
             job = self._jobs.get(cid)
@@ -1245,13 +1310,13 @@ class CollectionManager:
             current_stage = str(job.get("stage", "")) if job else ""
 
         try:
-            out["game_versions"] = json.loads(out.get("game_versions_json") or "[]")
+            out["game_versions"] = json.loads(rec.get("game_versions_json") or "[]")
         except json.JSONDecodeError:
             out["game_versions"] = []
-        out["include_optional"] = bool(out.get("include_optional"))
-        out["skip_installed"] = bool(out.get("skip_installed"))
-        out["auto_deploy"] = bool(out.get("auto_deploy"))
-        out["manifest_loaded"] = bool(out.get("manifest_loaded"))
+        out["include_optional"] = bool(rec.get("include_optional"))
+        out["skip_installed"] = bool(rec.get("skip_installed"))
+        out["auto_deploy"] = bool(rec.get("auto_deploy"))
+        out["manifest_loaded"] = bool(rec.get("manifest_loaded"))
         out["is_running"] = is_running
         out["current_phase"] = current_phase
         out["stage"] = current_stage or out.get("status", "")
@@ -1275,35 +1340,35 @@ class CollectionManager:
         out["percent"] = round(min(100.0, (done / total) * 100.0), 1) if total > 0 else (100.0 if out.get("status") == "completed" else 0.0)
 
         if items is not None:
-            decorated_items: list[dict[str, Any]] = []
-            for it in items:
-                d_it = dict(it)
-                d_it["optional"] = bool(d_it.get("optional"))
-                d_it["selected"] = bool(d_it.get("selected"))
-                d_it["has_fomod_choices"] = bool(d_it.get("fomod_choices_json"))
-                with self._lock:
-                    d_it["bytes_per_sec"] = int(self._item_speeds.get(int(d_it["id"]), 0.0))
-                sz = int(d_it.get("size_bytes") or 0)
-                dl_b = int(d_it.get("bytes_downloaded") or 0)
-                if d_it.get("status") in ("installed", "skipped"):
-                    d_it["percent"] = 100.0
-                elif sz > 0:
-                    d_it["percent"] = round(min(100.0, (dl_b / sz) * 100.0), 1)
-                else:
-                    d_it["percent"] = 0.0
-                decorated_items.append(d_it)
-            out["items"] = decorated_items
-            out["active_items"] = [
-                it for it in decorated_items if it.get("status") in ("downloading", "installing")
+            active_decorated = [
+                self._decorate_item(it)
+                for it in items
+                if it.get("status") in ("downloading", "installing")
             ]
+            out["active_items"] = active_decorated
+            if include_items:
+                out["items"] = [self._decorate_item(it) for it in items]
+                out["items_loaded"] = True
+            else:
+                out["items_loaded"] = False
+        else:
+            out["active_items"] = []
+            out["items_loaded"] = False
         return out
 
-    def list_collections(self) -> list[dict[str, Any]]:
+    def list_collections(self, *, include_items: bool = True) -> list[dict[str, Any]]:
         rows = self.store.list_collections()
         out: list[dict[str, Any]] = []
         for r in rows:
-            items = self.store.list_collection_items(r["id"])
-            out.append(self._decorate_collection(r, items=items))
+            cid = r["id"]
+            with self._lock:
+                job = self._jobs.get(cid)
+                is_running = bool(job and job["thread"].is_alive())
+            if include_items or is_running:
+                items = self.store.list_collection_items(cid)
+                out.append(self._decorate_collection(r, items=items, include_items=include_items))
+            else:
+                out.append(self._decorate_collection(r, items=None, include_items=False))
         return out
 
     def get_collection_detail(self, collection_id: str) -> dict[str, Any] | None:
@@ -1311,7 +1376,7 @@ class CollectionManager:
         if rec is None:
             return None
         items = self.store.list_collection_items(collection_id)
-        return self._decorate_collection(rec, items=items)
+        return self._decorate_collection(rec, items=items, include_items=True)
 
     def start_collection_install(
         self,
@@ -1320,6 +1385,7 @@ class CollectionManager:
         revision: int | None = None,
         domain: str | None = None,
         include_optional: bool = False,
+        selected_keys: list[str] | None = None,
         selected_indices: list[int] | None = None,
         skip_installed: bool = True,
         auto_deploy: bool = True,
@@ -1360,16 +1426,22 @@ class CollectionManager:
             cfg = self.config_mgr.get()
 
         # Download and extract manifest.7z for FOMOD choices, phases, bundled mods, and conflict rules
-        manifest, _manifest_note = self._download_and_extract_manifest(cr, cfg)
+        manifest, manifest_note = self._download_and_extract_manifest(cr, cfg)
         items = self._build_collection_items_from_revision(cr, manifest, self.store)
 
-        selected_set = set(int(i) for i in selected_indices) if selected_indices is not None else None
+        selected_key_set = {str(k) for k in selected_keys} if selected_keys is not None else None
+        selected_idx_set = {int(i) for i in selected_indices} if (selected_key_set is None and selected_indices is not None) else None
         filtered_items: list[dict[str, Any]] = []
         for it in items:
-            if selected_set is not None:
-                is_sel = it["item_index"] in selected_set
+            # Required items (including post-manifest bundled/multi-phase required mods) are ALWAYS included
+            if not it["optional"]:
+                is_sel = True
+            elif selected_key_set is not None:
+                is_sel = it.get("item_key") in selected_key_set
+            elif selected_idx_set is not None:
+                is_sel = it["item_index"] in selected_idx_set
             else:
-                is_sel = (not it["optional"]) or bool(include_optional)
+                is_sel = bool(include_optional)
             if not is_sel:
                 continue
             it_copy = dict(it)
@@ -1428,8 +1500,10 @@ class CollectionManager:
         )
         saved_items = self.store.set_collection_items(collection_id, filtered_items)
         self._launch_worker(collection_id, self.store, cfg.active_game)
-        decorated = self._decorate_collection(rec, items=saved_items)
+        # Emit summary-only SSE update; return summary + manifest_note to caller
+        decorated = self._decorate_collection(rec, items=saved_items, include_items=False)
         decorated["game_id"] = cfg.active_game
+        decorated["manifest_note"] = manifest_note
         self._emit("collection_update", decorated)
         return decorated
 
@@ -1460,6 +1534,7 @@ class CollectionManager:
         *,
         status: str | None = None,
         error: str | None = None,
+        changed_item_id: int | None = None,
     ) -> dict[str, Any] | None:
         items = store.list_collection_items(collection_id)
         completed = sum(1 for i in items if i["status"] == "installed")
@@ -1480,8 +1555,14 @@ class CollectionManager:
         rec = store.update_collection(collection_id, **updates)
         if rec is None:
             return None
-        payload = self._decorate_collection(rec, items=items)
+        # Keep SSE frames compact (summary + active_items + optional changed_item delta, never 944 full items)
+        payload = self._decorate_collection(rec, items=items, include_items=False)
         payload["game_id"] = game_id
+        if changed_item_id is not None:
+            for it in items:
+                if int(it["id"]) == int(changed_item_id):
+                    payload["changed_item"] = self._decorate_item(it)
+                    break
         self._emit("collection_update", payload)
         return payload
 
@@ -1893,7 +1974,9 @@ class CollectionManager:
                                 status="failed",
                                 error=err_msg or "Download did not produce an archive.",
                             )
-                            self._recount_and_emit(collection_id, store, game_id, status="running")
+                            self._recount_and_emit(
+                                collection_id, store, game_id, status="running", changed_item_id=item_id
+                            )
                             continue
 
                         with install_lock:
@@ -1907,7 +1990,9 @@ class CollectionManager:
                                     status="failed",
                                     error=str(exc),
                                 )
-                            self._recount_and_emit(collection_id, store, game_id, status="running")
+                            self._recount_and_emit(
+                                collection_id, store, game_id, status="running", changed_item_id=item_id
+                            )
 
             # Post-processing: determine final status, apply modRules priority order, optional auto-deploy
             if premium_aborted:
@@ -1964,7 +2049,6 @@ class CollectionManager:
                 summary_err = f"{manual_cnt} external resource(s) require manual download."
 
             self._recount_and_emit(collection_id, store, game_id, status=final_status, error=summary_err)
-            self._emit("install_complete", {"status": final_status, "collection_id": collection_id})
         except Exception as exc:
             self._recount_and_emit(collection_id, store, game_id, status="failed", error=str(exc))
         finally:
@@ -1981,7 +2065,7 @@ class CollectionManager:
                 job["pause_event"].set()
         updated = self.store.update_collection(collection_id, status="paused")
         items = self.store.list_collection_items(collection_id)
-        payload = self._decorate_collection(updated or rec, items=items)
+        payload = self._decorate_collection(updated or rec, items=items, include_items=False)
         payload["game_id"] = self.config_mgr.get().active_game
         self._emit("collection_update", payload)
         return payload
@@ -2082,7 +2166,25 @@ class CollectionManager:
                         except Exception:
                             pass
 
+        manifest_dir_raw = str(rec.get("manifest_dir") or "").strip()
         self.store.delete_collection(collection_id)
+
+        # Clean up extracted manifest directory under staging/.collections/ if no other collection references it
+        if manifest_dir_raw:
+            try:
+                cfg = self.config_mgr.get()
+                coll_root = (cfg.effective_staging_dir() / ".collections").resolve()
+                m_path = Path(manifest_dir_raw).resolve()
+                target_rm = m_path.parent if m_path.name == "extracted" else m_path
+                still_used = any(
+                    str(other.get("manifest_dir") or "").strip() == manifest_dir_raw
+                    for other in self.store.list_collections()
+                )
+                if not still_used and target_rm.is_relative_to(coll_root) and target_rm != coll_root:
+                    shutil.rmtree(target_rm, ignore_errors=True)
+            except OSError:
+                pass
+
         self._emit(
             "collection_deleted",
             {"id": collection_id, "game_id": self.config_mgr.get().active_game},

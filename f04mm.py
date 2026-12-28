@@ -95,6 +95,14 @@ def forward_nxm_to_running_server(uri: str) -> tuple[bool, int, str]:
             raw = resp.read().decode("utf-8", errors="replace")
             try:
                 data = json.loads(raw)
+                # On SteamOS/browser mode, if the browser tab was closed (0 SSE clients), reopen UI so user sees it
+                if (
+                    str(info.get("mode") or "") == "browser"
+                    and int(data.get("sse_subscribers", 1)) == 0
+                    and has_gui_display()
+                ):
+                    launch_url = f"http://{host}:{int(port)}/?token={urllib.parse.quote(token)}" if token else f"http://{host}:{int(port)}"
+                    open_external_url(launch_url)
                 if data.get("mode") == "collection":
                     coll = data.get("collection") or {}
                     cname = coll.get("name") or coll.get("slug") or uri

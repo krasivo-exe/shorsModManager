@@ -97,9 +97,13 @@
     collectionsInspect: null,
     collectionsInspectFilter: "all",
     collectionsInspectSearch: "",
-    collectionsSelectedIndices: new Set(),
+    collectionsInspectLimit: 100,
+    collectionsSelectedKeys: new Set(),
     collectionsExpandedIds: new Set(),
     collectionsItemFilter: {},
+    collectionsItemSearch: {},
+    collectionsItemLimit: {},
+    sseConnectedOnce: false,
     fsModal: {
       open: false,
       targetInputId: null,
@@ -824,11 +828,18 @@
       state.collectionsBrowse = [];
       state.collectionsBrowseLoaded = false;
       state.collectionsInspect = null;
-      state.collectionsSelectedIndices = new Set();
+      state.collectionsSelectedKeys = new Set();
+      state.collectionsExpandedIds = new Set();
+      state.collectionsItemFilter = {};
+      state.collectionsItemSearch = {};
+      state.collectionsItemLimit = {};
       state.pluginsDirty = false;
       if ($("discover-results")) $("discover-results").classList.add("hidden");
       if ($("nexus-lookup-result")) $("nexus-lookup-result").classList.add("hidden");
       if ($("collections-inspect-result")) $("collections-inspect-result").classList.add("hidden");
+      if ($("collections-lookup-input")) $("collections-lookup-input").value = "";
+      if ($("collections-revision-input")) $("collections-revision-input").value = "";
+      if ($("collections-browse-search")) $("collections-browse-search").value = "";
       showF4seActionNotice("");
 
       applyGameBranding();
@@ -904,6 +915,7 @@
       }
     } else if (tabName === "collections") {
       renderCollectionsPremiumBanner();
+      renderCollectionsToolsBanner();
       loadCollections();
       if (!state.collectionsBrowseLoaded) {
         loadBrowseCollections({ reset: true, showFeedback: false });
@@ -937,6 +949,7 @@
       renderF4se();
       renderNexusAuth();
       renderArchiveTools();
+      renderCollectionsToolsBanner();
       populateSetupInputs();
       populateSettingsForm();
     } catch (err) {
@@ -3553,37 +3566,73 @@
       .join("");
   }
 
+  function renderCollectionsToolsBanner() {
+    const banner = $("collections-tools-banner");
+    if (!banner) return;
+    const tools = state.archiveTools || {};
+    if (Object.keys(tools).length === 0) {
+      banner.classList.add("hidden");
+      return;
+    }
+    const has7z = Boolean(tools.supports_7z || tools["7zzs"] || tools["7zz"] || tools["7z"] || tools.bsdtar || tools.unar);
+    const hasFullRar = Boolean(tools.has_full_rar || tools.unrar || tools["7zzs"] || tools["7zz"] || tools.unar);
+    if (!has7z) {
+      banner.className = "alert-banner alert-err";
+      banner.innerHTML = `
+        <div class="alert-banner-body">
+          <span><strong>Missing .7z / .rar Extractor:</strong> Nexus Collection manifests (<code class="mono">.7z</code>) and most mods require 7-Zip/unrar.
+          Linux Mint/Ubuntu: <code class="mono">sudo apt install p7zip-full unrar</code> · SteamOS: drop static <code class="mono">7zzs</code> into <code class="mono">~/.local/share/f04mm/bin/</code>.</span>
+        </div>
+      `;
+      banner.classList.remove("hidden");
+    } else if (!hasFullRar) {
+      banner.className = "alert-banner alert-info";
+      banner.innerHTML = `
+        <div class="alert-banner-body">
+          <span><strong>Archive Tools:</strong> <code class="mono">.7z</code> extraction is ready. For collections containing RAR5 mods, install <code class="mono">unrar</code> (Linux Mint: <code class="mono">sudo apt install unrar</code>) or place static <code class="mono">7zzs</code> in <code class="mono">~/.local/share/f04mm/bin/</code> (SteamOS).</span>
+        </div>
+      `;
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+
   function applyCollectionInspectData(data) {
     state.collectionsInspect = data;
     state.collectionsInspectFilter = "all";
     state.collectionsInspectSearch = "";
+    state.collectionsInspectLimit = 100;
     const items = Array.isArray(data && data.items) ? data.items : [];
     const sel = new Set();
     for (const it of items) {
-      if (!it.optional) {
-        sel.add(Number(it.item_index));
+      if (!it.optional && it.item_key) {
+        sel.add(String(it.item_key));
       }
     }
-    state.collectionsSelectedIndices = sel;
+    state.collectionsSelectedKeys = sel;
     if (data && data.collection) {
       if ($("collections-lookup-input")) {
         $("collections-lookup-input").value = data.collection.web_url || data.collection.slug || "";
       }
-      if ($("collections-revision-input")) {
-        $("collections-revision-input").value = data.collection.revision_number ? String(data.collection.revision_number) : "";
-      }
+      // Keep revision input empty unless user explicitly typed one so browsing another collection uses its latest revision
     }
     renderCollectionInspect();
   }
 
-  async function inspectCollection(rawInput, { revision = null, domain = null } = {}) {
+  async function inspectCollection(rawInput, { revision = undefined, domain = null, useRevInput = true } = {}) {
     const inputVal = (rawInput !== undefined ? rawInput : $("collections-lookup-input").value).trim();
     if (!inputVal) {
       toast("Enter a Collection URL or Slug", "Paste a Nexus Collection URL, slug, or nxm:// link.", "warn");
       return;
     }
     const revInput = $("collections-revision-input");
-    const revVal = revision !== null ? revision : (revInput && revInput.value.trim() ? Number(revInput.value.trim()) : null);
+    let revVal = null;
+    if (revision !== undefined) {
+      revVal = revision;
+    } else if (useRevInput && revInput && revInput.value.trim()) {
+      revVal = Number(revInput.value.trim());
+    }
     const btn = $("btn-collections-inspect");
     setButtonLoading(btn, true, "Inspecting...");
     try {
@@ -3602,6 +3651,21 @@
     }
   }
 
+  function syncOptionalMasterCheckbox() {
+    const masterCb = $("coll-opt-include-optional");
+    const items = (state.collectionsInspect && state.collectionsInspect.items) || [];
+    if (!masterCb) return;
+    const optItems = items.filter((i) => i.optional && i.item_key);
+    if (optItems.length === 0) {
+      masterCb.checked = false;
+      masterCb.indeterminate = false;
+      return;
+    }
+    const checkedCount = optItems.filter((i) => state.collectionsSelectedKeys.has(String(i.item_key))).length;
+    masterCb.checked = checkedCount === optItems.length;
+    masterCb.indeterminate = checkedCount > 0 && checkedCount < optItems.length;
+  }
+
   function computeSelectedCollectionTotals() {
     const data = state.collectionsInspect;
     const items = (data && Array.isArray(data.items)) ? data.items : [];
@@ -3611,7 +3675,9 @@
     let downloadBytes = 0;
     let externalCount = 0;
     for (const it of items) {
-      if (!state.collectionsSelectedIndices.has(Number(it.item_index))) continue;
+      const key = String(it.item_key || "");
+      const isSelected = !it.optional || (key && state.collectionsSelectedKeys.has(key));
+      if (!isSelected) continue;
       totalCount += 1;
       if (it.source_type !== "nexus" && it.source_type !== "bundle") {
         externalCount += 1;
@@ -3694,7 +3760,17 @@
       : "";
 
     const optItems = items.filter((i) => i.optional);
-    const allOptSelected = optItems.length > 0 && optItems.every((i) => state.collectionsSelectedIndices.has(Number(i.item_index)));
+    const allOptSelected = optItems.length > 0 && optItems.every((i) => i.item_key && state.collectionsSelectedKeys.has(String(i.item_key)));
+
+    const disk = data.disk_space || {};
+    const diskBanner =
+      disk.low_space && disk.free_bytes !== null && disk.free_bytes !== undefined
+        ? `<div class="alert-banner alert-warn">
+            <div class="alert-banner-body">
+              <span><strong>⚠ Low Disk Space:</strong> Only <span class="mono">${formatBytes(disk.free_bytes)}</span> free on <code class="mono">${escapeHtml(disk.path || "staging")}</code> (recommended: ${formatBytes(disk.recommended_bytes || 0)} for archives + staging). You can move Staging/Downloads to an SD card or larger drive in Settings.</span>
+            </div>
+          </div>`
+        : "";
 
     const totals = computeSelectedCollectionTotals();
     const installActionHtml = isPrem
@@ -3736,6 +3812,7 @@
       </div>
 
       ${compatBanner}
+      ${diskBanner}
       ${notesHtml}
 
       <div class="coll-options-card">
@@ -3754,7 +3831,7 @@
           </label>
           <label class="f4se-inline-check">
             <span class="muted">Parallel Downloads:</span>
-            <select id="coll-opt-concurrency" class="input" style="width:auto;padding:4px 8px;">
+            <select id="coll-opt-concurrency" class="input coll-conc-select">
               <option value="2">2</option>
               <option value="3" selected>3 (Recommended)</option>
               <option value="4">4</option>
@@ -3810,10 +3887,15 @@
       return;
     }
 
-    listEl.innerHTML = filtered
+    const limit = Number(state.collectionsInspectLimit || 100);
+    const visible = filtered.slice(0, limit);
+    const remaining = filtered.length - visible.length;
+
+    const rowsHtml = visible
       .map((it) => {
         const idx = Number(it.item_index);
-        const checked = state.collectionsSelectedIndices.has(idx);
+        const key = String(it.item_key || "");
+        const checked = !it.optional || (key && state.collectionsSelectedKeys.has(key));
         const extUrl = safeUrl(it.external_url || "");
         const isExt = it.source_type !== "nexus" && it.source_type !== "bundle";
         return `
@@ -3822,7 +3904,7 @@
               <input
                 type="checkbox"
                 class="coll-preview-item-cb"
-                data-item-idx="${idx}"
+                data-item-key="${escapeHtml(key)}"
                 ${checked ? "checked" : ""}
                 ${!it.optional ? "disabled title=\"Required by collection\"" : ""}
               />
@@ -3849,6 +3931,14 @@
         `;
       })
       .join("");
+
+    const moreHtml =
+      remaining > 0
+        ? `<div class="coll-preview-more">
+            <button id="btn-coll-preview-more" class="btn btn-secondary btn-sm" type="button">Show More (${remaining} remaining)</button>
+          </div>`
+        : "";
+    listEl.innerHTML = rowsHtml + moreHtml;
   }
 
   async function startCollectionInstall() {
@@ -3857,6 +3947,16 @@
     if (!isNexusPremium()) {
       toast("Nexus Premium Required", "Automated 1-click Collection downloads require a Nexus Mods Premium account.", "warn", 5500);
       return;
+    }
+    const tools = state.archiveTools || {};
+    if (Object.keys(tools).length > 0 && !tools.supports_7z && !tools["7zzs"] && !tools["7zz"] && !tools["7z"] && !tools.bsdtar) {
+      const confTools = await confirmDialog({
+        title: "No .7z Extractor Detected",
+        message: "VaultLink could not detect 7z/7zzs/bsdtar. Nexus Collection manifests (.7z) and .7z/.rar mods will fail to extract until you install p7zip-full + unrar (Linux Mint) or static 7zzs in ~/.local/share/f04mm/bin/ (SteamOS). Continue anyway?",
+        confirmText: "Try Anyway",
+        danger: false,
+      });
+      if (!confTools.confirmed) return;
     }
     const c = data.collection;
     const compat = data.compatibility || {};
@@ -3877,7 +3977,7 @@
       const skipInstalled = $("coll-opt-skip-installed") ? $("coll-opt-skip-installed").checked : true;
       const autoDeploy = $("coll-opt-auto-deploy") ? $("coll-opt-auto-deploy").checked : true;
       const concurrency = $("coll-opt-concurrency") ? Number($("coll-opt-concurrency").value) : 3;
-      const selectedIndices = Array.from(state.collectionsSelectedIndices);
+      const selectedKeys = Array.from(state.collectionsSelectedKeys);
 
       const res = await apiFetch("/api/collections/install", {
         method: "POST",
@@ -3886,7 +3986,7 @@
           domain: c.domain,
           revision: c.revision_number,
           include_optional: includeOptional,
-          selected_indices: selectedIndices,
+          selected_keys: selectedKeys,
           skip_installed: skipInstalled,
           auto_deploy: autoDeploy,
           concurrency,
@@ -3894,9 +3994,13 @@
       });
       if (res.collection) {
         upsertCollectionInState(res.collection);
-        state.collectionsExpandedIds.add(res.collection.id);
-        renderInstalledCollections();
+        if (Number(res.collection.total_mods || 0) <= 25) {
+          await toggleCollectionItemsDrawer(res.collection.id, true);
+        }
         applyStatusUI();
+        if (!res.collection.manifest_loaded && res.collection.manifest_note) {
+          toast("Manifest Fallback", res.collection.manifest_note, "warn", 6500);
+        }
       }
       toast("Collection Install Started", `Downloading & installing "${c.name}" (Rev #${c.revision_number})...`, "ok", 5000);
       const card = $("collections-installed-card");
@@ -3909,30 +4013,75 @@
     }
   }
 
+  async function toggleCollectionItemsDrawer(cid, forceOpen = null) {
+    const shouldOpen = forceOpen !== null ? Boolean(forceOpen) : !state.collectionsExpandedIds.has(cid);
+    if (!shouldOpen) {
+      state.collectionsExpandedIds.delete(cid);
+      renderInstalledCollections();
+      return;
+    }
+    state.collectionsExpandedIds.add(cid);
+    if (!state.collectionsItemLimit[cid]) state.collectionsItemLimit[cid] = 100;
+    const coll = state.collections.find((c) => c.id === cid);
+    if (coll && !coll.items_loaded) {
+      try {
+        const data = await apiFetch(`/api/collections/${encodeURIComponent(cid)}`);
+        if (data.collection) {
+          const idx = state.collections.findIndex((c) => c.id === cid);
+          if (idx >= 0) {
+            state.collections[idx] = { ...state.collections[idx], ...data.collection, items_loaded: true };
+          }
+        }
+      } catch (err) {
+        toast("Failed to Load Collection Mods", err.message, "error");
+      }
+    }
+    renderInstalledCollections();
+  }
+
   function upsertCollectionInState(coll) {
     if (!coll || !coll.id) return;
     const idx = state.collections.findIndex((c) => c.id === coll.id);
-    const prevStatus = idx >= 0 ? state.collections[idx].status : null;
-    if (idx >= 0) {
-      state.collections[idx] = { ...state.collections[idx], ...coll };
-    } else {
-      state.collections.unshift(coll);
+    const prev = idx >= 0 ? state.collections[idx] : null;
+    const prevStatus = prev ? prev.status : null;
+
+    // Preserve already-loaded full items when receiving a lightweight SSE summary update
+    const merged = prev ? { ...prev, ...coll } : { ...coll };
+    if (!Array.isArray(coll.items) && prev && Array.isArray(prev.items)) {
+      merged.items = prev.items;
+      merged.items_loaded = prev.items_loaded;
+      if (coll.changed_item && coll.changed_item.id) {
+        const iIdx = merged.items.findIndex((x) => Number(x.id) === Number(coll.changed_item.id));
+        if (iIdx >= 0) {
+          merged.items[iIdx] = { ...merged.items[iIdx], ...coll.changed_item };
+        }
+      }
     }
+    delete merged.changed_item;
+
+    if (idx >= 0) {
+      state.collections[idx] = merged;
+    } else {
+      state.collections.unshift(merged);
+    }
+
     renderInstalledCollections();
     applyStatusUI();
 
-    if (prevStatus && prevStatus !== coll.status) {
-      if (coll.status === "completed") {
-        toast("Collection Complete", `"${coll.name}" finished installing!`, "ok", 6000);
+    if (prevStatus && prevStatus !== merged.status) {
+      if (merged.status === "completed") {
+        toast("Collection Complete", `"${merged.name}" finished installing!`, "ok", 6000);
+        if (!merged.auto_deploy) {
+          loadMods();
+          loadStatus();
+          loadPlugins();
+        }
+      } else if (merged.status === "completed_with_errors") {
+        toast("Collection Finished with Errors", merged.error || `"${merged.name}" completed with some failed mods.`, "warn", 6500);
         loadMods();
         loadStatus();
-        loadPlugins();
-      } else if (coll.status === "completed_with_errors") {
-        toast("Collection Finished with Errors", coll.error || `"${coll.name}" completed with some failed mods.`, "warn", 6500);
-        loadMods();
-        loadStatus();
-      } else if (coll.status === "failed") {
-        toast("Collection Failed", coll.error || `"${coll.name}" encountered an error.`, "error", 6500);
+      } else if (merged.status === "failed") {
+        toast("Collection Failed", merged.error || `"${merged.name}" encountered an error.`, "error", 6500);
       }
     }
   }
@@ -3940,32 +4089,50 @@
   function handleCollectionItemProgress(payload) {
     if (!payload || !payload.collection_id || !payload.item_id) return;
     const coll = state.collections.find((c) => c.id === payload.collection_id);
-    if (!coll || !Array.isArray(coll.items)) return;
-    const item = coll.items.find((i) => Number(i.id) === Number(payload.item_id));
-    if (!item) return;
+    if (!coll) return;
 
-    const prevStatus = item.status;
-    item.status = payload.status || item.status;
-    if (payload.bytes_downloaded !== undefined) item.bytes_downloaded = Number(payload.bytes_downloaded);
-    if (payload.size_bytes !== undefined) item.size_bytes = Number(payload.size_bytes);
-    if (payload.bytes_per_sec !== undefined) item.bytes_per_sec = Number(payload.bytes_per_sec);
-    if (payload.percent !== undefined) item.percent = Number(payload.percent);
-
-    // Fast in-place DOM update for active download bar
-    const row = document.querySelector(`.coll-transfer-row[data-coll-item-id="${payload.item_id}"]`);
-    if (row && prevStatus === item.status && item.status === "downloading") {
-      const fill = row.querySelector(".progress-fill");
-      const meta = row.querySelector(".coll-transfer-meta");
-      const pct = Number(item.percent || 0);
-      if (fill) fill.style.width = `${pct}%`;
-      if (meta) {
-        const spd = formatSpeed(item.bytes_per_sec);
-        meta.textContent = `${pct.toFixed(1)}% · ${formatBytes(item.bytes_downloaded)}${item.size_bytes ? " / " + formatBytes(item.size_bytes) : ""}${spd ? " · " + spd : ""}`;
+    // Update loaded items list if present
+    if (Array.isArray(coll.items)) {
+      const item = coll.items.find((i) => Number(i.id) === Number(payload.item_id));
+      if (item) {
+        item.status = payload.status || item.status;
+        if (payload.bytes_downloaded !== undefined) item.bytes_downloaded = Number(payload.bytes_downloaded);
+        if (payload.size_bytes !== undefined) item.size_bytes = Number(payload.size_bytes);
+        if (payload.bytes_per_sec !== undefined) item.bytes_per_sec = Number(payload.bytes_per_sec);
+        if (payload.percent !== undefined) item.percent = Number(payload.percent);
       }
-      return;
     }
 
-    coll.active_items = coll.items.filter((i) => i.status === "downloading" || i.status === "installing");
+    // Update active_items array in place
+    if (!Array.isArray(coll.active_items)) coll.active_items = [];
+    const aIdx = coll.active_items.findIndex((i) => Number(i.id) === Number(payload.item_id));
+    if (aIdx >= 0) {
+      const activeItem = coll.active_items[aIdx];
+      const prevSt = activeItem.status;
+      activeItem.status = payload.status || activeItem.status;
+      if (payload.bytes_downloaded !== undefined) activeItem.bytes_downloaded = Number(payload.bytes_downloaded);
+      if (payload.size_bytes !== undefined) activeItem.size_bytes = Number(payload.size_bytes);
+      if (payload.bytes_per_sec !== undefined) activeItem.bytes_per_sec = Number(payload.bytes_per_sec);
+      if (payload.percent !== undefined) activeItem.percent = Number(payload.percent);
+
+      // Fast in-place DOM update for active download bar
+      const row = document.querySelector(`.coll-transfer-row[data-coll-item-id="${payload.item_id}"]`);
+      if (row && prevSt === activeItem.status && activeItem.status === "downloading") {
+        const fill = row.querySelector(".progress-fill");
+        const meta = row.querySelector(".coll-transfer-meta");
+        const pct = Number(activeItem.percent || 0);
+        if (fill) fill.style.width = `${pct}%`;
+        if (meta) {
+          const spd = formatSpeed(activeItem.bytes_per_sec);
+          meta.textContent = `${pct.toFixed(1)}% · ${formatBytes(activeItem.bytes_downloaded)}${activeItem.size_bytes ? " / " + formatBytes(activeItem.size_bytes) : ""}${spd ? " · " + spd : ""}`;
+        }
+        return;
+      }
+    }
+
+    if (Array.isArray(coll.items)) {
+      coll.active_items = coll.items.filter((i) => i.status === "downloading" || i.status === "installing");
+    }
     renderInstalledCollections();
   }
 
@@ -4029,28 +4196,39 @@
 
         let itemsDrawerHtml = "";
         if (isExpanded) {
+          const qItem = String(state.collectionsItemSearch[c.id] || "").trim().toLowerCase();
+          const pendingCount = items.filter((it) => it.status === "pending" || it.status === "downloading" || it.status === "installing").length;
           const filteredItems = items.filter((it) => {
-            if (itemFlt === "installed") return it.status === "installed" || it.status === "skipped";
-            if (itemFlt === "failed") return it.status === "failed";
-            if (itemFlt === "manual") return it.status === "manual_required";
-            if (itemFlt === "pending") return it.status === "pending" || it.status === "downloading" || it.status === "installing";
+            if (itemFlt === "installed" && !(it.status === "installed" || it.status === "skipped")) return false;
+            if (itemFlt === "failed" && it.status !== "failed") return false;
+            if (itemFlt === "manual" && it.status !== "manual_required") return false;
+            if (itemFlt === "pending" && !(it.status === "pending" || it.status === "downloading" || it.status === "installing")) return false;
+            if (qItem) {
+              const hay = `${it.mod_name || ""} ${it.file_name || ""} ${it.error || ""}`.toLowerCase();
+              if (!hay.includes(qItem)) return false;
+            }
             return true;
           });
+          const itemLim = Number(state.collectionsItemLimit[c.id] || 100);
+          const visItems = filteredItems.slice(0, itemLim);
+          const remItems = filteredItems.length - visItems.length;
           itemsDrawerHtml = `
             <div class="coll-preview-box">
               <div class="coll-preview-toolbar">
                 <div class="segmented" data-coll-item-filter-cid="${escapeHtml(c.id)}">
-                  <button class="seg-btn ${itemFlt === "all" ? "active" : ""}" data-flt="all" type="button">All (${items.length})</button>
+                  <button class="seg-btn ${itemFlt === "all" ? "active" : ""}" data-flt="all" type="button">All (${Number(c.total_mods || items.length)})</button>
                   <button class="seg-btn ${itemFlt === "installed" ? "active" : ""}" data-flt="installed" type="button">Installed (${Number(c.completed_mods || 0) + Number(c.skipped_mods || 0)})</button>
+                  <button class="seg-btn ${itemFlt === "pending" ? "active" : ""}" data-flt="pending" type="button">Pending (${pendingCount})</button>
                   <button class="seg-btn ${itemFlt === "failed" ? "active" : ""}" data-flt="failed" type="button">Failed (${Number(c.failed_mods || 0)})</button>
                   <button class="seg-btn ${itemFlt === "manual" ? "active" : ""}" data-flt="manual" type="button">Manual (${Number(c.manual_mods || 0)})</button>
                 </div>
+                <input type="search" class="input coll-drawer-search" data-cid="${escapeHtml(c.id)}" style="max-width:220px;" placeholder="Filter mods..." value="${escapeHtml(state.collectionsItemSearch[c.id] || "")}" />
               </div>
               <div class="coll-preview-list" style="max-height:280px;">
                 ${
-                  filteredItems.length === 0
+                  visItems.length === 0
                     ? `<div class="empty-inline muted">No items in this category.</div>`
-                    : filteredItems
+                    : visItems
                         .map((it) => {
                           const ist = String(it.status || "pending");
                           const iPill =
@@ -4084,6 +4262,13 @@
                           `;
                         })
                         .join("")
+                }
+                ${
+                  remItems > 0
+                    ? `<div class="coll-preview-more">
+                        <button class="btn btn-secondary btn-sm btn-coll-drawer-more" data-cid="${escapeHtml(c.id)}" type="button">Show More (${remItems} remaining)</button>
+                      </div>`
+                    : ""
                 }
               </div>
             </div>
@@ -4121,7 +4306,7 @@
                     ? `<button class="btn btn-primary btn-sm btn-coll-resume" data-cid="${escapeHtml(c.id)}" type="button">${Number(c.failed_mods || 0) > 0 ? "Retry Failed / Resume" : "Resume"}</button>`
                     : ""
                 }
-                <button class="btn btn-secondary btn-sm btn-coll-toggle-items" data-cid="${escapeHtml(c.id)}" type="button">${isExpanded ? "Hide Mods" : `Mods (${items.length})`}</button>
+                <button class="btn btn-secondary btn-sm btn-coll-toggle-items" data-cid="${escapeHtml(c.id)}" type="button">${isExpanded ? "Hide Mods" : `Mods (${Number(c.total_mods || items.length)})`}</button>
                 ${
                   !isRunning
                     ? `<button class="btn btn-danger-outline btn-sm btn-coll-delete" data-cid="${escapeHtml(c.id)}" type="button">Remove</button>`
@@ -4244,15 +4429,18 @@
     if (!strip) return;
     const tools = state.archiveTools || {};
     const pills = [`<span class="pill pill-ok mono" title="Built-in Python zipfile">zip ✓</span>`];
-    const has7z = Boolean(tools["7z"] || tools["7zz"]);
+    const has7z = Boolean(tools.supports_7z || tools["7zzs"] || tools["7zz"] || tools["7z"] || tools.bsdtar || tools.unar);
+    const hasFullRar = Boolean(tools.has_full_rar || tools.unrar || tools["7zzs"] || tools["7zz"] || tools.unar);
+    const hasAnyRar = Boolean(tools.supports_rar || hasFullRar || tools.bsdtar);
     pills.push(
-      `<span class="pill ${has7z ? "pill-ok" : "pill-warn"} mono" title="${has7z ? "7-Zip detected" : "Install p7zip / 7zip for .7z archives"}">7z ${has7z ? "✓" : "✕"}</span>`
+      `<span class="pill ${has7z ? "pill-ok" : "pill-warn"} mono" title="${has7z ? ".7z extraction available" : "Install p7zip-full/7zip (Mint) or static 7zzs (SteamOS)"}">7z ${has7z ? "✓" : "✕"}</span>`
     );
-    const hasRar = Boolean(tools.unrar || has7z || tools.bsdtar);
     pills.push(
-      `<span class="pill ${hasRar ? "pill-ok" : "pill-warn"} mono" title="${hasRar ? "RAR extraction available" : "Install unrar or 7zip for .rar archives"}">rar ${hasRar ? "✓" : "✕"}</span>`
+      `<span class="pill ${hasFullRar ? "pill-ok" : hasAnyRar ? "pill-blue" : "pill-warn"} mono" title="${hasFullRar ? "Full RAR/RAR5 extraction available" : hasAnyRar ? "Basic RAR4 via bsdtar (install unrar or 7zzs for RAR5)" : "Install unrar (Mint) or static 7zzs (SteamOS)"}">rar ${hasFullRar ? "✓" : hasAnyRar ? "~" : "✕"}</span>`
     );
-    if (tools.bsdtar) {
+    if (tools["7zzs"]) {
+      pills.push(`<span class="pill pill-ok mono">7zzs ✓</span>`);
+    } else if (tools.bsdtar) {
       pills.push(`<span class="pill pill-ok mono">bsdtar ✓</span>`);
     }
     strip.innerHTML = pills.join("");
@@ -5794,6 +5982,11 @@
     es.onopen = () => {
       ind.classList.add("connected");
       indText.textContent = "Live";
+      if (state.sseConnectedOnce) {
+        loadCollections();
+        loadDownloads();
+      }
+      state.sseConnectedOnce = true;
     };
 
     es.onerror = () => {
@@ -5910,8 +6103,13 @@
     es.addEventListener("collection_deleted", (ev) => {
       try {
         const payload = JSON.parse(ev.data);
+        if (payload && payload.game_id && payload.game_id !== state.activeGameId) return;
         if (payload && payload.id) {
           state.collections = state.collections.filter((c) => c.id !== payload.id);
+          state.collectionsExpandedIds.delete(payload.id);
+          delete state.collectionsItemFilter[payload.id];
+          delete state.collectionsItemSearch[payload.id];
+          delete state.collectionsItemLimit[payload.id];
           renderInstalledCollections();
           applyStatusUI();
         }
@@ -5926,12 +6124,21 @@
         if (payload && payload.game_id && payload.game_id !== state.activeGameId) {
           state.activeGameId = payload.game_id;
           if (payload.game) state.activeGame = payload.game;
+          state.collections = [];
+          state.collectionsBrowse = [];
+          state.collectionsBrowseLoaded = false;
+          state.collectionsExpandedIds = new Set();
+          state.collectionsItemFilter = {};
+          state.collectionsItemSearch = {};
+          state.collectionsItemLimit = {};
           applyGameBranding();
           renderGameSwitcher();
+          renderCollectionsPremiumBanner();
           Promise.allSettled([
             loadStatus(),
             loadMods(),
             loadDownloads(),
+            loadCollections(),
             loadPlugins(),
             loadDisplaySettings(false),
           ]);
@@ -6412,12 +6619,14 @@
         const slug = card.dataset.collSlug;
         const dom = card.dataset.collDomain || null;
         if (slug) {
-          inspectCollection(slug, { domain: dom });
+          if ($("collections-revision-input")) $("collections-revision-input").value = "";
+          inspectCollection(slug, { revision: null, domain: dom, useRevInput: false });
           $("collections-lookup-input").scrollIntoView({ behavior: "smooth", block: "center" });
         }
       });
     }
     const collInspectEl = $("collections-inspect-result");
+    let collPreviewSearchTimer = null;
     if (collInspectEl) {
       collInspectEl.addEventListener("click", (e) => {
         if (e.target.closest("#btn-coll-inspect-close")) {
@@ -6429,6 +6638,11 @@
           startCollectionInstall();
           return;
         }
+        if (e.target.closest("#btn-coll-preview-more")) {
+          state.collectionsInspectLimit = Number(state.collectionsInspectLimit || 100) + 150;
+          renderCollectionPreviewList();
+          return;
+        }
         const swBtn = e.target.closest(".btn-coll-switch-game");
         if (swBtn && swBtn.dataset.switchGame) {
           switchGame(swBtn.dataset.switchGame);
@@ -6437,6 +6651,7 @@
         const fltBtn = e.target.closest("[data-coll-filter]");
         if (fltBtn) {
           state.collectionsInspectFilter = fltBtn.dataset.collFilter;
+          state.collectionsInspectLimit = 100;
           const group = $("coll-preview-filter-group");
           if (group) {
             group.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === fltBtn));
@@ -6449,11 +6664,12 @@
           const items = (state.collectionsInspect && state.collectionsInspect.items) || [];
           const include = Boolean(e.target.checked);
           for (const it of items) {
-            if (it.optional) {
-              if (include) state.collectionsSelectedIndices.add(Number(it.item_index));
-              else state.collectionsSelectedIndices.delete(Number(it.item_index));
+            if (it.optional && it.item_key) {
+              if (include) state.collectionsSelectedKeys.add(String(it.item_key));
+              else state.collectionsSelectedKeys.delete(String(it.item_key));
             }
           }
+          syncOptionalMasterCheckbox();
           renderCollectionPreviewList();
           updateCollectionInstallButtonSummary();
           return;
@@ -6464,20 +6680,29 @@
         }
         const cb = e.target.closest(".coll-preview-item-cb");
         if (cb) {
-          const idx = Number(cb.dataset.itemIdx);
-          if (cb.checked) state.collectionsSelectedIndices.add(idx);
-          else state.collectionsSelectedIndices.delete(idx);
+          const key = String(cb.dataset.itemKey || "");
+          if (key) {
+            if (cb.checked) state.collectionsSelectedKeys.add(key);
+            else state.collectionsSelectedKeys.delete(key);
+          }
+          syncOptionalMasterCheckbox();
           updateCollectionInstallButtonSummary();
         }
       });
       collInspectEl.addEventListener("input", (e) => {
         if (e.target && e.target.id === "coll-preview-search") {
-          state.collectionsInspectSearch = e.target.value;
-          renderCollectionPreviewList();
+          const val = e.target.value;
+          clearTimeout(collPreviewSearchTimer);
+          collPreviewSearchTimer = setTimeout(() => {
+            state.collectionsInspectSearch = val;
+            state.collectionsInspectLimit = 100;
+            renderCollectionPreviewList();
+          }, 160);
         }
       });
     }
     const collInstalledList = $("collections-installed-list");
+    let collDrawerSearchTimer = null;
     if (collInstalledList) {
       collInstalledList.addEventListener("click", (e) => {
         const pauseBtn = e.target.closest(".btn-coll-pause");
@@ -6490,9 +6715,13 @@
         if (delBtn) return deleteCollectionById(delBtn.dataset.cid, delBtn);
         const toggleBtn = e.target.closest(".btn-coll-toggle-items");
         if (toggleBtn) {
-          const cid = toggleBtn.dataset.cid;
-          if (state.collectionsExpandedIds.has(cid)) state.collectionsExpandedIds.delete(cid);
-          else state.collectionsExpandedIds.add(cid);
+          toggleCollectionItemsDrawer(toggleBtn.dataset.cid);
+          return;
+        }
+        const moreBtn = e.target.closest(".btn-coll-drawer-more");
+        if (moreBtn && moreBtn.dataset.cid) {
+          const cid = moreBtn.dataset.cid;
+          state.collectionsItemLimit[cid] = Number(state.collectionsItemLimit[cid] || 100) + 150;
           renderInstalledCollections();
           return;
         }
@@ -6502,9 +6731,22 @@
           const cid = wrap && wrap.dataset.collItemFilterCid;
           if (cid) {
             state.collectionsItemFilter[cid] = fltBtn.dataset.flt || "all";
+            state.collectionsItemLimit[cid] = 100;
             renderInstalledCollections();
           }
         }
+      });
+      collInstalledList.addEventListener("input", (e) => {
+        const inp = e.target.closest(".coll-drawer-search");
+        if (!inp || !inp.dataset.cid) return;
+        const cid = inp.dataset.cid;
+        const val = inp.value;
+        clearTimeout(collDrawerSearchTimer);
+        collDrawerSearchTimer = setTimeout(() => {
+          state.collectionsItemSearch[cid] = val;
+          state.collectionsItemLimit[cid] = 100;
+          renderInstalledCollections();
+        }, 160);
       });
     }
 
@@ -6762,6 +7004,8 @@
         if (!(img instanceof HTMLImageElement)) return;
         if (img.dataset.fallbackHide) {
           img.style.display = "none";
+          const hero = img.closest(".nexus-mod-hero");
+          if (hero) hero.classList.add("no-thumb");
         } else if (img.dataset.fomodImg && img.parentNode) {
           const span = document.createElement("span");
           span.className = "muted small";

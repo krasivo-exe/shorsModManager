@@ -1265,11 +1265,20 @@ def launch_via_f4se(
 
     shim_auto_enabled = False
     if method in ("auto", "steam") and is_steam_install:
+        is_flatpak_steam = (
+            ".var/app/com.valvesoftware.steam" in install_str
+            or ".var/app/com.valvesoftware.steam" in prefix_str
+        )
         # Preserve zero-arg call for Fallout 4 so existing unittest patches on _find_steam_launch_cmd work
-        if spec.id == DEFAULT_GAME_ID and ".var/app/com.valvesoftware.steam" not in install_str:
+        if spec.id == DEFAULT_GAME_ID and not is_flatpak_steam:
             steam_cmd = _find_steam_launch_cmd()
         else:
-            steam_cmd = _find_steam_launch_cmd(steam_app_id=app_id, install_dir=paths.install_dir)
+            flatpak_hint = (
+                paths.install_dir
+                if ".var/app/com.valvesoftware.steam" in install_str
+                else (paths.proton_prefix or paths.install_dir)
+            )
+            steam_cmd = _find_steam_launch_cmd(steam_app_id=app_id, install_dir=flatpak_hint)
         if steam_cmd is not None:
             if (
                 spec.se_supports_launcher_shim

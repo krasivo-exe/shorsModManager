@@ -25,6 +25,11 @@ else
     ICON_ENTRY="applications-games"
 fi
 
+STARTUP_NOTIFY="true"
+if ! "$PYTHON_BIN" -c 'import sys; sys.path.insert(0, sys.argv[1]); from f04mm.desktop import detect_desktop_backends; raise SystemExit(0 if detect_desktop_backends() else 1)' "$SCRIPT_DIR" 2>/dev/null; then
+    STARTUP_NOTIFY="false"
+fi
+
 cat > "$APP_DESKTOP" <<EOF
 [Desktop Entry]
 Type=Application
@@ -37,7 +42,7 @@ Icon=$ICON_ENTRY
 Terminal=false
 Categories=Game;Utility;
 Keywords=Fallout;Fallout4;NewVegas;Fallout3;Skyrim;Starfield;Mods;Nexus;FOMOD;Proton;
-StartupNotify=true
+StartupNotify=$STARTUP_NOTIFY
 StartupWMClass=vaultlink-f04mm
 EOF
 
@@ -49,5 +54,12 @@ echo "Registering nxm:// protocol handler..."
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APPS_DIR" 2>/dev/null || true
 fi
+
+for ksycoca in kbuildsycoca6 kbuildsycoca5; do
+    if command -v "$ksycoca" >/dev/null 2>&1; then
+        "$ksycoca" 2>/dev/null || true
+        break
+    fi
+done
 
 echo "Done! VaultLink is now available in your application menu and registered for nxm:// links."

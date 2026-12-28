@@ -111,6 +111,7 @@ ARCHIVE_SUFFIXES: tuple[str, ...] = (
     ".zip",
     ".7z",
     ".rar",
+    ".fomod",
 )
 
 STATIC_CONTENT_TYPES: dict[str, str] = {
@@ -287,16 +288,33 @@ def remove_server_info(server_file: Path | None = None) -> None:
 
 
 class EventBroker:
-    """Thread-safe pub/sub broker for Server-Sent Events (SSE)."""
+    """Thread-safe pub/sub broker for Server-Sent Events (SSE) with cold-start NXM replay."""
+
+    _REPLAYABLE_EVENTS: frozenset[str] = frozenset(
+        {"collection_nxm_received", "nxm_received", "nxm_error"}
+    )
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._subscribers: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
+        self._pending: list[tuple[str, dict[str, Any]]] = []
+
+    def subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
 
     def subscribe(self) -> queue.Queue[tuple[str, dict[str, Any]]]:
         q: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=256)
         with self._lock:
             self._subscribers.append(q)
+            if self._pending:
+                pending_copy = list(self._pending)
+                self._pending.clear()
+                for evt in pending_copy:
+                    try:
+                        q.put_nowait(evt)
+                    except queue.Full:
+                        break
         return q
 
     def unsubscribe(self, q: queue.Queue[tuple[str, dict[str, Any]]]) -> None:
@@ -309,6 +327,11 @@ class EventBroker:
     def publish(self, event_type: str, payload: dict[str, Any]) -> None:
         with self._lock:
             subscribers = list(self._subscribers)
+            if not subscribers and event_type in self._REPLAYABLE_EVENTS:
+                self._pending.append((event_type, payload))
+                if len(self._pending) > 16:
+                    self._pending = self._pending[-16:]
+                return
         for q in subscribers:
             try:
                 q.put_nowait((event_type, payload))
@@ -437,6 +460,19 @@ class VaultLinkApp:
             else (Path(__file__).resolve().parent.parent / "f04mm.py")
         )
         self.web_dir = Path(__file__).resolve().parent / "web"
+        self._cleanup_orphaned_tmp_dirs()
+
+    def _cleanup_orphaned_tmp_dirs(self) -> None:
+        """Sweep stale staging/.tmp/vaultlink_* directories left from a prior hard crash/kill."""
+        try:
+            tmp_parent = self.config_mgr.get().effective_staging_dir() / ".tmp"
+            if not tmp_parent.is_dir():
+                return
+            for entry in tmp_parent.iterdir():
+                if entry.is_dir() and entry.name.startswith(("vaultlink_install_", "vaultlink_coll_mod_")):
+                    shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            pass
 
     @property
     def active_game_id(self) -> str:
@@ -584,7 +620,7 @@ class VaultLinkApp:
         mods = self.store.list_mods()
         downloads = self.download_manager.list_downloads()
         active_dl = sum(1 for d in downloads if d.get("status") in ("queued", "downloading"))
-        collections_list = self.collection_manager.list_collections()
+        collections_list = self.collection_manager.list_collections(include_items=False)
         active_colls = sum(1 for c in collections_list if c.get("is_running") or c.get("status") == "running")
         se_status = get_f4se_status(cfg)
         return {
@@ -1264,8 +1300,23 @@ def _browse_filesystem(raw_path: str, include_files: bool, cfg: AppConfig) -> di
                 "Flatpak Steam Root",
                 home / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
             ),
+            (
+                "Flatpak Steam Data",
+                home / ".var" / "app" / "com.valvesoftware.Steam" / "data" / "Steam",
+            ),
             ("/mnt", Path("/mnt")),
+            ("/media", Path("/media")),
             ("/run/media", Path("/run/media")),
+            *(
+                [(f"/media/{os.environ['USER']}", Path("/media") / os.environ["USER"])]
+                if os.environ.get("USER")
+                else []
+            ),
+            *(
+                [(f"/run/media/{os.environ['USER']}", Path("/run/media") / os.environ["USER"])]
+                if os.environ.get("USER")
+                else []
+            ),
             ("Downloads", home / "Downloads"),
             ("VaultLink Downloads", cfg.effective_downloads_dir()),
         ]
@@ -1312,7 +1363,7 @@ def _native_file_pick(mode: str, title: str, start_path: str) -> dict[str, Any]:
             start_arg = str(start) + ("/" if start.is_dir() else "")
             cmd.append(f"--filename={start_arg}")
             cmd.append(
-                "--file-filter=Mod Archives | *.zip *.7z *.rar *.tar.gz *.tgz *.tar.xz *.tar.bz2 *.tar.zst *.tar"
+                "--file-filter=Mod Archives | *.zip *.7z *.rar *.fomod *.tar.gz *.tgz *.tar.xz *.tar.bz2 *.tar.zst *.tar"
             )
             cmd.append("--file-filter=All files | *")
         try:
@@ -1334,7 +1385,7 @@ def _native_file_pick(mode: str, title: str, start_path: str) -> dict[str, Any]:
                 kdialog,
                 "--getopenfilename",
                 str(start),
-                "*.zip *.7z *.rar *.tar.gz *.tgz *.tar.xz *.tar.bz2 *.tar.zst *.tar|Mod Archives",
+                "Mod Archives (*.zip *.7z *.rar *.fomod *.tar.gz *.tgz *.tar.xz *.tar.bz2 *.tar.zst *.tar)",
                 "--title",
                 dialog_title,
             ]
@@ -1749,7 +1800,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             self._send_json(
                 200,
                 {
-                    "collections": self.app.collection_manager.list_collections(),
+                    "collections": self.app.collection_manager.list_collections(include_items=False),
                     "is_premium": bool(cfg.nexus_api_key and (cfg.nexus_user or {}).get("is_premium")),
                     "has_api_key": bool(cfg.nexus_api_key),
                     "game_id": cfg.active_game,
@@ -1895,6 +1946,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")
+        self._send_security_headers(include_csp=False)
         self.end_headers()
 
         q = self.app.broker.subscribe()
@@ -2256,6 +2308,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             if not uri:
                 raise ValueError("Missing 'uri'.")
             res = self.app.handle_nxm_uri(uri)
+            res["sse_subscribers"] = self.app.broker.subscriber_count()
             if res.get("mode") == "collection":
                 self.app.broker.publish("collection_nxm_received", {"uri": uri, **res})
             else:
@@ -2289,6 +2342,9 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             raw_rev = body.get("revision")
             rev_int = int(raw_rev) if raw_rev not in (None, "", 0) else None
             domain_arg = str(body.get("domain") or "").strip() or None
+            selected_keys = body.get("selected_keys")
+            if selected_keys is not None and not isinstance(selected_keys, list):
+                raise ValueError("'selected_keys' must be a list of strings.")
             selected_indices = body.get("selected_indices")
             if selected_indices is not None and not isinstance(selected_indices, list):
                 raise ValueError("'selected_indices' must be a list of integers.")
@@ -2297,6 +2353,7 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                 revision=rev_int,
                 domain=domain_arg,
                 include_optional=bool(body.get("include_optional", False)),
+                selected_keys=[str(k) for k in selected_keys] if selected_keys is not None else None,
                 selected_indices=[int(i) for i in selected_indices] if selected_indices is not None else None,
                 skip_installed=bool(body.get("skip_installed", True)),
                 auto_deploy=bool(body.get("auto_deploy", True)),

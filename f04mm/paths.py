@@ -147,7 +147,9 @@ def candidate_steam_roots() -> list[Path]:
         home / ".local" / "share" / "Steam",
         home / ".steam" / "steam",
         home / ".steam" / "root",
+        home / ".steam" / "debian-installation",
         home / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+        home / ".var" / "app" / "com.valvesoftware.Steam" / "data" / "Steam",
         home / ".var" / "app" / "com.valvesoftware.Steam" / ".steam" / "steam",
         home / "snap" / "steam" / "common" / ".local" / "share" / "Steam",
     ]
@@ -213,6 +215,26 @@ def discover_steam_libraries(extra_roots: Iterable[Path] = ()) -> list[Path]:
         for rel in (Path("steamapps") / "libraryfolders.vdf", Path("config") / "libraryfolders.vdf"):
             for lib in parse_libraryfolders_vdf(root / rel):
                 add(lib)
+
+    # Fallback scan for SteamOS SD cards (/run/media/mmcblk0p1, /run/media/$USER/*)
+    # and Linux Mint/Ubuntu removable drives (/media/$USER/*)
+    user = os.environ.get("USER") or ""
+    media_bases = [Path("/run/media")]
+    if user:
+        media_bases.extend([Path("/run/media") / user, Path("/media") / user])
+    for base in media_bases:
+        if not base.is_dir():
+            continue
+        try:
+            for child in base.iterdir():
+                if not child.is_dir():
+                    continue
+                if (child / "steamapps").is_dir():
+                    add(child)
+                elif (child / "SteamLibrary" / "steamapps").is_dir():
+                    add(child / "SteamLibrary")
+        except OSError:
+            continue
     return libraries
 
 

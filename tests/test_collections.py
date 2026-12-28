@@ -802,6 +802,114 @@ class TestCollectionsHTTPIntegration(unittest.TestCase):
             self.assertEqual(detail["completed_mods"], 1)
             self.assertEqual(detail["failed_mods"], 0)
 
+    def test_fomod_extension_magic_bytes_cold_start_nxm_replay_and_selected_keys(self) -> None:
+        from f04mm.archive import extract_archive
+
+        # 1. .fomod archive (ZIP magic bytes) extracts cleanly
+        fomod_file = self.root / "SamplePack.fomod"
+        fomod_file.write_bytes(self._build_mod_a_zip())
+        out_dir = self.root / "fomod_out"
+        extract_archive(fomod_file, out_dir)
+        self.assertTrue((out_dir / "Data" / "ModA.esp").is_file())
+
+        # 2. EventBroker buffers cold-start collection_nxm_received until first SSE subscriber connects
+        self.app.broker.publish("collection_nxm_received", {"slug": "coldpack"})
+        sub_q = self.app.broker.subscribe()
+        try:
+            evt_type, evt_payload = sub_q.get_nowait()
+            self.assertEqual(evt_type, "collection_nxm_received")
+            self.assertEqual(evt_payload["slug"], "coldpack")
+        finally:
+            self.app.broker.unsubscribe(sub_q)
+
+        # 3. Locked keyring on load preserves nexus_api_key_storage == "keyring" across unrelated saves
+        cfg_file = self.root / "locked_kr_cfg.json"
+        cfg_file.write_text(
+            json.dumps({"nexus_api_key": "", "nexus_api_key_storage": "keyring"}),
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {"F04MM_USE_KEYRING": "1"}), \
+             mock.patch("f04mm.config._keyring_load_api_key", return_value=None), \
+             mock.patch("f04mm.config._keyring_clear_api_key") as clear_mock:
+            mgr = ConfigManager(cfg_file)
+            self.assertEqual(mgr.get().nexus_api_key_storage, "keyring")
+            mgr.update(auto_deploy_on_change=True)
+            clear_mock.assert_not_called()
+            disk = json.loads(cfg_file.read_text(encoding="utf-8"))
+            self.assertEqual(disk["nexus_api_key_storage"], "keyring")
+
+        # 4. selected_keys keeps ALL required items (even after multi-phase + bundled manifest re-sorting)
+        #    and strips mod_rules_json / fomod_choices_json from API responses
+        self.app.config_mgr.update(
+            nexus_api_key="prem-key-keys",
+            nexus_user={"name": "PremPlayer", "is_premium": True},
+        )
+        sample_rev = self._sample_graphql_revision()
+        manifest_bytes = self._build_manifest_zip()
+        mod_a_bytes = self._build_mod_a_zip()
+        mod_b_bytes = self._build_mod_b_fomod_zip()
+
+        with mock.patch.object(
+            self.app.collection_manager.gql,
+            "get_collection_revision",
+            return_value=sample_rev,
+        ), mock.patch.object(
+            self.app.collection_manager.gql,
+            "resolve_revision_download_url",
+            return_value="https://cf-files.nexusmods.com/collections/wastepack_manifest.zip",
+        ), mock.patch.object(
+            self.app.download_manager.client,
+            "get_download_links",
+            side_effect=lambda mod_id, file_id, domain="fallout4", **_kw: [
+                {"URI": f"https://cf-files.nexusmods.com/cdn/{mod_id}/{file_id}/mod_{file_id}.zip"}
+            ],
+        ), mock.patch(
+            "f04mm.collections.open_download_url",
+            side_effect=lambda url, **_kw: _FakeStreamResponse(
+                manifest_bytes if "manifest.zip" in url else (mod_a_bytes if "/2001/" in url else mod_b_bytes)
+            ),
+        ):
+            # Pass selected_keys containing ONLY the optional hat — required mods + bundled mod MUST still be included!
+            st, res = self._json(
+                "POST",
+                "/api/collections/install",
+                body={
+                    "input": "wastepack",
+                    "selected_keys": ["nexus:1004:2004"],
+                    "auto_deploy": False,
+                },
+            )
+            self.assertEqual(st, 200)
+            coll_obj = res["collection"]
+            self.assertNotIn("mod_rules_json", coll_obj)
+            self.assertNotIn("game_versions_json", coll_obj)
+            cid = coll_obj["id"]
+
+            # GET /api/collections returns lightweight summary (items_loaded=False)
+            st, list_res = self._json("GET", "/api/collections")
+            self.assertEqual(st, 200)
+            match_row = next(c for c in list_res["collections"] if c["id"] == cid)
+            self.assertNotIn("items", match_row)
+            self.assertNotIn("mod_rules_json", match_row)
+
+            # GET /api/collections/<id> returns full items without raw fomod_choices_json
+            st, det_res = self._json("GET", f"/api/collections/{cid}")
+            self.assertEqual(st, 200)
+            item_names = {i["mod_name"] for i in det_res["collection"]["items"]}
+            self.assertIn("Mod A Core", item_names)
+            self.assertIn("Mod B FOMOD", item_names)
+            self.assertIn("Bundled Tweaks", item_names)
+            self.assertIn("Optional Fancy Hat", item_names)
+            for it in det_res["collection"]["items"]:
+                self.assertNotIn("fomod_choices_json", it)
+
+            # Cancel & delete cleans up extracted manifest dir
+            self._json("POST", f"/api/collections/{cid}/cancel")
+            manifest_dir = Path(det_res["collection"]["manifest_dir"])
+            self.assertTrue(manifest_dir.exists())
+            self._json("DELETE", f"/api/collections/{cid}?uninstall_mods=0")
+            self.assertFalse(manifest_dir.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

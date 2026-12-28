@@ -1114,18 +1114,75 @@ def check_nxm_handler() -> dict[str, Any]:
     }
 
 
+def _escape_desktop_exec_arg(arg: str) -> str:
+    """Quote an Exec= argument per Freedesktop Desktop Entry specification."""
+    escaped = (
+        arg.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("`", "\\`")
+    )
+    return f'"{escaped}"'
+
+
+def _write_mimeapps_nxm_default(desktop_name: str) -> None:
+    """Pure-Python fallback to register x-scheme-handler/nxm in ~/.config/mimeapps.list."""
+    xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
+    cfg_dir = Path(xdg_cfg).expanduser() if xdg_cfg else Path.home() / ".config"
+    mimeapps = cfg_dir / "mimeapps.list"
+    try:
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        lines = mimeapps.read_text(encoding="utf-8", errors="ignore").splitlines() if mimeapps.is_file() else []
+        out: list[str] = []
+        in_default = False
+        replaced = False
+        found_section = False
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                if in_default and not replaced:
+                    out.append(f"x-scheme-handler/nxm={desktop_name}")
+                    replaced = True
+                in_default = stripped == "[Default Applications]"
+                if in_default:
+                    found_section = True
+                out.append(line)
+                continue
+            if in_default and stripped.startswith("x-scheme-handler/nxm="):
+                out.append(f"x-scheme-handler/nxm={desktop_name}")
+                replaced = True
+                continue
+            out.append(line)
+        if in_default and not replaced:
+            out.append(f"x-scheme-handler/nxm={desktop_name}")
+            replaced = True
+        if not found_section:
+            if out and out[-1].strip():
+                out.append("")
+            out.append("[Default Applications]")
+            out.append(f"x-scheme-handler/nxm={desktop_name}")
+        mimeapps.write_text("\n".join(out) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def register_nxm_handler(launcher_script: Path) -> dict[str, Any]:
-    """Register VaultLink as the Linux desktop handler for nxm:// URLs."""
+    """Register VaultLink as the Linux desktop handler for nxm:// URLs (Mint Cinnamon & SteamOS KDE)."""
     script_path = Path(launcher_script).expanduser().resolve()
     desktop_path = get_desktop_file_path()
     desktop_path.parent.mkdir(parents=True, exist_ok=True)
+
+    icon_candidate = Path(__file__).resolve().parent / "web" / "favicon.svg"
+    icon_line = f"Icon={icon_candidate}\n" if icon_candidate.is_file() else "Icon=applications-games\n"
+    exec_line = f"Exec={_escape_desktop_exec_arg(sys.executable)} {_escape_desktop_exec_arg(str(script_path))} --nxm %u\n"
 
     desktop_content = (
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Name=VaultLink NXM Handler\n"
         "Comment=Open Nexus Mods nxm:// links in VaultLink\n"
-        f'Exec={sys.executable} "{script_path}" --nxm %u\n'
+        f"{exec_line}"
+        f"{icon_line}"
         "Terminal=false\n"
         "NoDisplay=true\n"
         "Categories=Game;Utility;\n"
@@ -1133,17 +1190,21 @@ def register_nxm_handler(launcher_script: Path) -> dict[str, Any]:
     )
     desktop_path.write_text(desktop_content, encoding="utf-8")
 
+    xdg_ok = False
     if shutil.which("xdg-mime"):
         try:
-            subprocess.run(
+            proc = subprocess.run(
                 ["xdg-mime", "default", DESKTOP_FILE_NAME, "x-scheme-handler/nxm"],
                 capture_output=True,
                 text=True,
                 timeout=10,
                 check=False,
             )
+            xdg_ok = proc.returncode == 0
         except (OSError, subprocess.SubprocessError):
-            pass
+            xdg_ok = False
+    if not xdg_ok:
+        _write_mimeapps_nxm_default(DESKTOP_FILE_NAME)
 
     if shutil.which("update-desktop-database"):
         try:
@@ -1156,5 +1217,21 @@ def register_nxm_handler(launcher_script: Path) -> dict[str, Any]:
             )
         except (OSError, subprocess.SubprocessError):
             pass
+
+    # Refresh KDE Plasma KSycoca cache so SteamOS / Flatpak browsers (xdg-desktop-portal-kde) pick it up immediately
+    for ksycoca in ("kbuildsycoca6", "kbuildsycoca5"):
+        if shutil.which(ksycoca):
+            try:
+                subprocess.run(
+                    [ksycoca],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+            break
 
     return check_nxm_handler()

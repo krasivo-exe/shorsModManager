@@ -139,7 +139,26 @@ def _icon_path() -> Path | None:
     return candidate if candidate.is_file() else None
 
 
+def _has_nvidia_gpu() -> bool:
+    """Detect NVIDIA proprietary Linux kernel driver (WebKit2GTK DMABUF blank-window guard)."""
+    return Path("/proc/driver/nvidia/version").exists() or Path("/sys/module/nvidia").is_dir()
+
+
 def _probe_gtk3_webkit() -> tuple[str, str] | None:
+    try:
+        import gi  # type: ignore[import-not-found]
+        from gi.repository import GIRepository  # type: ignore[import-not-found]
+
+        repo = GIRepository.Repository.get_default()
+        gtk_vers = set(repo.enumerate_versions("Gtk") or [])
+        wk_vers = set(repo.enumerate_versions("WebKit2") or [])
+        if "3.0" in gtk_vers:
+            for wk_ver in ("4.1", "4.0"):
+                if wk_ver in wk_vers:
+                    return ("gtk3", wk_ver)
+        return None
+    except Exception:
+        pass
     try:
         import gi  # type: ignore[import-not-found]
     except Exception:
@@ -159,6 +178,15 @@ def _probe_gtk3_webkit() -> tuple[str, str] | None:
 
 def _probe_gtk4_webkit() -> bool:
     try:
+        from gi.repository import GIRepository  # type: ignore[import-not-found]
+
+        repo = GIRepository.Repository.get_default()
+        gtk_vers = set(repo.enumerate_versions("Gtk") or [])
+        wk_vers = set(repo.enumerate_versions("WebKit") or [])
+        return "4.0" in gtk_vers and "6.0" in wk_vers
+    except Exception:
+        pass
+    try:
         import gi  # type: ignore[import-not-found]
 
         gi.require_version("Gtk", "4.0")
@@ -176,6 +204,13 @@ def _probe_pywebview() -> bool:
         import webview  # type: ignore[import-not-found]
 
         _ = webview
+    except Exception:
+        return False
+    # On Linux, pywebview requires a GTK/WebKit2 or Qt WebEngine backend to actually open a window
+    if _probe_gtk3_webkit() is not None or _probe_qt_webengine() is not None:
+        return True
+    try:
+        __import__("qtpy")
         return True
     except Exception:
         return False
@@ -571,6 +606,10 @@ def run_desktop_window(
     if software_render:
         os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
         os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+        os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
+    elif _has_nvidia_gpu():
+        # Mitigate WebKit2GTK 4.1 / WebKitGTK 6.0 blank-window/GBM crash on NVIDIA (e.g. Linux Mint 22)
+        os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 
     available = detect_desktop_backends()
     if not available:

@@ -66,9 +66,19 @@ if [ "$UNINSTALL" -eq 1 ]; then
     rm -rf "$INSTALL_DIR"
     rm -f "$BIN_DIR/vaultlink" "$BIN_DIR/shors-mod-manager" "$BIN_DIR/f04mm"
     rm -f "$APPS_DIR/vaultlink-f04mm.desktop" "$APPS_DIR/vaultlink-nxm.desktop"
+    MIMEAPPS="${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list"
+    if [ -f "$MIMEAPPS" ]; then
+        sed -i '/vaultlink-nxm\.desktop/d' "$MIMEAPPS" 2>/dev/null || true
+    fi
     if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$APPS_DIR" ]; then
         update-desktop-database "$APPS_DIR" 2>/dev/null || true
     fi
+    for ksycoca in kbuildsycoca6 kbuildsycoca5; do
+        if command -v "$ksycoca" >/dev/null 2>&1; then
+            "$ksycoca" 2>/dev/null || true
+            break
+        fi
+    done
     info "Uninstalled! Your mods and config in ~/.config/f04mm and ~/.local/share/f04mm were preserved."
     exit 0
 fi
@@ -202,7 +212,7 @@ fi
 DISTRO_ID=""
 if [ -r /etc/os-release ]; then
     # shellcheck disable=SC1091
-    DISTRO_ID="$(. /etc/os-release && printf '%s' "${ID:-} ${ID_LIKE:-}")"
+    DISTRO_ID="$(. /etc/os-release && printf '%s' "${ID:-} ${ID_LIKE:-}" | tr '[:upper:]' '[:lower:]')"
 fi
 
 IS_IMMUTABLE=0
@@ -227,14 +237,61 @@ if [ "$HAS_WEBVIEW" -eq 0 ]; then
                 ;;
             *fedora*|*rhel*)
                 echo "  Optional: for a standalone native window on Fedora, run:"
-                echo "    sudo dnf install python3-gobject webkit2gtk4.1 p7zip p7zip-plugins"
+                echo "    sudo dnf install python3-gobject webkit2gtk4.1 p7zip p7zip-plugins unrar"
                 ;;
             *debian*|*ubuntu*|*mint*|*pop*)
-                echo "  Optional: for a standalone native window on Debian/Ubuntu/Mint, run:"
-                echo "    sudo apt install python3-gi gir1.2-webkit2-4.1 p7zip-full"
+                echo "  Optional: for a standalone native window on Linux Mint / Ubuntu / Debian, run:"
+                echo "    sudo apt install python3-gi gir1.2-webkit2-4.1 p7zip-full unrar"
+                echo "    (Linux Mint 21 / Ubuntu 22.04: use gir1.2-webkit2-4.0 instead of 4.1)"
                 ;;
             *)
                 echo "  Optional: install GTK3/WebKit2GTK (python-gobject + webkit2gtk-4.1) or PyQt6 WebEngine for a native window."
+                ;;
+        esac
+    fi
+fi
+
+# Always check .7z / .rar extractors (required for Nexus Collections manifests and most Bethesda mods)
+ARCHIVE_STATUS="$(python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from f04mm.archive import detect_archive_tools
+t = detect_archive_tools()
+if not t.get("supports_7z"):
+    print("missing_7z")
+elif not t.get("has_full_rar"):
+    print("missing_rar")
+else:
+    print("ok")
+' "$INSTALL_DIR" 2>/dev/null || echo "ok")"
+
+if [ "$ARCHIVE_STATUS" = "missing_7z" ]; then
+    warn "No .7z extractor detected (required for Nexus Collections manifests and .7z mods)."
+    if [ "$IS_IMMUTABLE" -eq 1 ]; then
+        echo "  SteamOS / immutable Linux: drop the official static '7zzs' binary from 7-zip.org into ~/.local/share/f04mm/bin/"
+    else
+        case "$DISTRO_ID" in
+            *debian*|*ubuntu*|*mint*|*pop*)
+                echo "  Install on Linux Mint / Ubuntu: sudo apt install p7zip-full unrar"
+                ;;
+            *arch*|*manjaro*|*cachyos*|*endeavouros*)
+                echo "  Install on Arch Linux: sudo pacman -S 7zip unrar"
+                ;;
+            *fedora*|*rhel*)
+                echo "  Install on Fedora: sudo dnf install p7zip p7zip-plugins unrar"
+                ;;
+        esac
+    fi
+elif [ "$ARCHIVE_STATUS" = "missing_rar" ]; then
+    if [ "$IS_IMMUTABLE" -eq 1 ]; then
+        info ".7z extraction ready (bsdtar). For full RAR5 mod support on SteamOS, you can place static '7zzs' in ~/.local/share/f04mm/bin/."
+    else
+        case "$DISTRO_ID" in
+            *debian*|*ubuntu*|*mint*|*pop*)
+                warn "Full .rar extractor not detected — for .rar mods on Linux Mint / Ubuntu, run: sudo apt install unrar"
+                ;;
+            *arch*|*manjaro*|*cachyos*|*endeavouros*)
+                warn "Full .rar extractor not detected — for .rar mods on Arch, run: sudo pacman -S unrar"
                 ;;
         esac
     fi

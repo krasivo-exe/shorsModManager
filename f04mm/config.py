@@ -38,6 +38,7 @@ GLOBAL_FIELDS: tuple[str, ...] = (
 )
 
 _KEYRING_ATTRS: tuple[str, ...] = ("application", "vaultlink", "key", "nexus_api_key")
+_KEYRING_UNAVAILABLE_SESSION: bool = False
 
 
 def _keyring_enabled() -> bool:
@@ -46,11 +47,18 @@ def _keyring_enabled() -> bool:
         return False
     if flag in ("1", "true", "yes", "on"):
         return True
-    # Avoid touching the host OS keyring during isolated test runs using F04MM_CONFIG_DIR
-    return not bool(os.environ.get("F04MM_CONFIG_DIR"))
+    if _KEYRING_UNAVAILABLE_SESSION:
+        return False
+    # Avoid touching the host OS keyring during isolated test runs or headless sessions without D-Bus
+    if os.environ.get("F04MM_CONFIG_DIR"):
+        return False
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return False
+    return True
 
 
 def _keyring_store_api_key(api_key: str) -> bool:
+    global _KEYRING_UNAVAILABLE_SESSION
     secret_tool = shutil.which("secret-tool")
     if not secret_tool or not api_key:
         return False
@@ -63,12 +71,17 @@ def _keyring_store_api_key(api_key: str) -> bool:
             timeout=5,
             check=False,
         )
-        return proc.returncode == 0
+        if proc.returncode != 0:
+            _KEYRING_UNAVAILABLE_SESSION = True
+            return False
+        return True
     except (OSError, subprocess.SubprocessError):
+        _KEYRING_UNAVAILABLE_SESSION = True
         return False
 
 
 def _keyring_load_api_key() -> str | None:
+    global _KEYRING_UNAVAILABLE_SESSION
     secret_tool = shutil.which("secret-tool")
     if not secret_tool:
         return None
@@ -83,6 +96,9 @@ def _keyring_load_api_key() -> str | None:
         if proc.returncode == 0:
             val = proc.stdout.strip()
             return val or None
+        return None
+    except subprocess.TimeoutExpired:
+        _KEYRING_UNAVAILABLE_SESSION = True
         return None
     except (OSError, subprocess.SubprocessError):
         return None
@@ -265,10 +281,12 @@ class ConfigManager:
             file_key = str(raw.get("nexus_api_key") or "")
             storage = str(raw.get("nexus_api_key_storage") or ("config_file" if file_key else "none"))
             resolved_key = file_key
-            if not resolved_key and storage == "keyring" and _keyring_enabled():
-                kr_key = _keyring_load_api_key()
-                if kr_key:
-                    resolved_key = kr_key
+            if not resolved_key and storage == "keyring":
+                if _keyring_enabled():
+                    kr_key = _keyring_load_api_key()
+                    if kr_key:
+                        resolved_key = kr_key
+                # Preserve storage == "keyring" even if keyring is currently locked/unavailable
             elif resolved_key and storage not in ("keyring", "config_file"):
                 storage = "config_file"
             elif not resolved_key:
@@ -291,28 +309,41 @@ class ConfigManager:
         with self._lock:
             return AppConfig(**asdict(self._config))
 
-    def save(self, cfg: AppConfig) -> AppConfig:
+    def save(self, cfg: AppConfig, *, key_changed: bool | None = None) -> AppConfig:
         with self._lock:
             gid = get_game(cfg.active_game).id
             games_copy = {
                 k: dict(v) for k, v in (cfg.games or {}).items() if k in GAMES and isinstance(v, dict)
             }
             games_copy[gid] = {k: getattr(cfg, k) for k in PER_GAME_FIELDS}
+            prev_key = str(self._config.nexus_api_key or "")
+            prev_storage = str(self._config.nexus_api_key_storage or "none")
             api_key_val = str(cfg.nexus_api_key or "")
+            effective_changed = (api_key_val != prev_key) if key_changed is None else bool(key_changed)
+
             disk_key = api_key_val
             storage_mode = "none"
             if api_key_val:
-                if _keyring_enabled() and _keyring_store_api_key(api_key_val):
+                if not effective_changed and prev_storage in ("keyring", "config_file"):
+                    # Avoid re-invoking secret-tool/KWallet on every unrelated config save
+                    storage_mode = prev_storage
+                    disk_key = "" if prev_storage == "keyring" else api_key_val
+                elif _keyring_enabled() and _keyring_store_api_key(api_key_val):
                     disk_key = ""
                     storage_mode = "keyring"
                 else:
                     disk_key = api_key_val
                     storage_mode = "config_file"
             else:
-                if _keyring_enabled():
-                    _keyring_clear_api_key()
-                disk_key = ""
-                storage_mode = "none"
+                if not effective_changed and prev_storage == "keyring" and not prev_key:
+                    # Keyring was locked/unavailable on load; preserve keyring marker until explicit logout
+                    disk_key = ""
+                    storage_mode = "keyring"
+                else:
+                    if _keyring_enabled() and (prev_storage == "keyring" or prev_key):
+                        _keyring_clear_api_key()
+                    disk_key = ""
+                    storage_mode = "none"
 
             normalized = AppConfig(
                 **games_copy[gid],
@@ -360,7 +391,7 @@ class ConfigManager:
                     data[k] = v
             games_map[target_game] = prof
             data["games"] = games_map
-            return self.save(AppConfig(**data))
+            return self.save(AppConfig(**data), key_changed=("nexus_api_key" in kwargs))
 
     def set_active_game(self, game_id: str) -> AppConfig:
         """Switch the active Bethesda game, persisting current profile and hydrating the target."""

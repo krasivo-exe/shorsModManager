@@ -444,10 +444,14 @@ def _register_nxm_handler_fallback(launcher_script: Path | None = None) -> dict[
     desktop_file = _nxm_desktop_path()
     desktop_file.parent.mkdir(parents=True, exist_ok=True)
 
+    def _dq(arg: str) -> str:
+        esc = arg.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+        return f'"{esc}"'
+
     if launcher_script is not None:
-        exec_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(launcher_script))} --nxm %u"
+        exec_cmd = f"{_dq(sys.executable)} {_dq(str(launcher_script))} --nxm %u"
     else:
-        exec_cmd = f"{shlex.quote(sys.executable)} -m f04mm --nxm %u"
+        exec_cmd = f"{_dq(sys.executable)} -m f04mm --nxm %u"
 
     content = (
         "[Desktop Entry]\n"
@@ -1085,6 +1089,28 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                     "fixable": False,
                 }
             )
+    elif (
+        config.deploy_method == "symlink"
+        and paths is not None
+        and ".var/app/com.valvesoftware.steam" in str(paths.install_dir).lower()
+        and ".var/app/com.valvesoftware.steam" not in str(staging_dir).lower()
+    ):
+        checks.append(
+            {
+                "id": "deploy_method",
+                "title": "Deployment Method & Staging",
+                "status": "warn",
+                "message": (
+                    "Flatpak Steam detected with 'symlink' deploy from outside Steam's Flatpak sandbox. "
+                    "Grant Flatpak read access to staging or use 'hardlink'/'copy'."
+                ),
+                "details": (
+                    f"Run: flatpak override --user --filesystem={staging_dir}:ro com.valvesoftware.Steam "
+                    "(or switch Deploy Method to 'hardlink' / 'copy' in Settings)."
+                ),
+                "fixable": False,
+            }
+        )
     else:
         checks.append(
             {
@@ -1093,6 +1119,61 @@ def run_health_checks(config: AppConfig, store: StateStore) -> dict[str, Any]:
                 "status": "ok",
                 "message": f"Deploy method '{config.deploy_method}' is ready and staging is writable.",
                 "details": str(staging_dir),
+                "fixable": False,
+            }
+        )
+
+    # 7b. archive_tools (.7z & .rar extractors for mods and Nexus Collections)
+    try:
+        from .archive import detect_archive_tools
+
+        atools = detect_archive_tools()
+    except Exception:
+        atools = {}
+    has_7z_support = bool(atools.get("supports_7z"))
+    has_full_rar = bool(atools.get("has_full_rar"))
+    has_any_rar = bool(atools.get("supports_rar"))
+    if not has_7z_support:
+        checks.append(
+            {
+                "id": "archive_tools",
+                "title": "Archive Extractors (.7z / .rar)",
+                "status": "info",
+                "message": "Built-in .zip ready; no .7z/.rar extractor found (needed for Nexus Collections and .7z/.rar mods).",
+                "details": (
+                    "Linux Mint/Ubuntu: sudo apt install p7zip-full unrar (or 7zip unrar) | "
+                    "SteamOS: place the official static 7zzs binary in ~/.local/share/f04mm/bin/."
+                ),
+                "fixable": False,
+            }
+        )
+    elif not has_full_rar:
+        checks.append(
+            {
+                "id": "archive_tools",
+                "title": "Archive Extractors (.7z / .rar)",
+                "status": "info",
+                "message": (
+                    ".7z extraction is ready"
+                    + (" (bsdtar handles most RAR4 archives; RAR5 mods may need unrar or 7zzs)." if has_any_rar else " (.rar extractor not detected).")
+                ),
+                "details": (
+                    "Linux Mint/Ubuntu: sudo apt install unrar | "
+                    "SteamOS: drop static 7zzs into ~/.local/share/f04mm/bin/ for full RAR5 + 7z support."
+                ),
+                "fixable": False,
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "archive_tools",
+                "title": "Archive Extractors (.7z / .rar)",
+                "status": "ok",
+                "message": "Full .zip, .7z, and .rar extraction tools detected.",
+                "details": ", ".join(
+                    f"{k}={v}" for k, v in atools.items() if isinstance(v, str) and v
+                ),
                 "fixable": False,
             }
         )
@@ -1753,6 +1834,30 @@ VALID_DISPLAY_MODES = ("fullscreen", "borderless", "windowed")
 
 def detect_monitor_resolution() -> dict[str, Any]:
     """Best-effort detection of the primary Linux monitor's native/current resolution."""
+    # 0. Try kscreen-doctor (KDE Plasma 5/6 on SteamOS & Steam Deck — respects panel rotation!)
+    kscreen = shutil.which("kscreen-doctor")
+    if kscreen and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        try:
+            proc = subprocess.run(
+                [kscreen, "-o"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                clean = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
+                m_ks = re.search(r"Geometry:\s*-?\d+,-?\d+\s+(\d{3,5})x(\d{3,5})", clean)
+                if m_ks:
+                    return {
+                        "width": int(m_ks.group(1)),
+                        "height": int(m_ks.group(2)),
+                        "source": "kscreen-doctor",
+                    }
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+
     # 1. Try xrandr (X11 / XWayland — works on Linux Mint Cinnamon, XFCE, MATE, KDE, GNOME)
     xrandr = shutil.which("xrandr")
     if xrandr and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):

@@ -54,18 +54,105 @@ KNOWN_DATA_EXTS: set[str] = {".esp", ".esm", ".esl", ".ba2", ".bsa"}
 PLUGIN_EXTS: set[str] = {".esp", ".esm", ".esl"}
 JUNK_NAMES: set[str] = {"__macosx", ".ds_store", "thumbs.db"}
 
-ARCHIVE_TOOL_NAMES: tuple[str, ...] = ("7z", "7zz", "bsdtar", "unrar", "unzip")
+ARCHIVE_TOOL_NAMES: tuple[str, ...] = ("7zzs", "7zz", "7z", "bsdtar", "unrar", "unar", "unzip")
 MAX_EXTRACTED_BYTES: int = 25 * 1024 * 1024 * 1024  # 25 GiB decompression bomb limit
 MAX_EXTRACTED_FILES: int = 150_000  # Max extracted file entries limit
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class ArchiveError(Exception):
     """Raised when an archive cannot be extracted or contains unsafe paths."""
 
 
-def detect_archive_tools() -> dict[str, str | None]:
-    """Locate optional CLI archive tools available on PATH."""
-    return {name: shutil.which(name) for name in ARCHIVE_TOOL_NAMES}
+def _find_archive_binary(name: str) -> str | None:
+    """Locate an archive binary on PATH or user-space tool directories (SteamOS / .desktop safe)."""
+    found = shutil.which(name)
+    if found:
+        return found
+    home = Path.home()
+    xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share")).expanduser()
+    for directory in (
+        _REPO_ROOT / "bin",
+        xdg_data / "f04mm" / "bin",
+        home / ".local" / "bin",
+    ):
+        cand = directory / name
+        try:
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return str(cand)
+        except OSError:
+            continue
+    return None
+
+
+def _is_unrar_free(unrar_path: str) -> bool:
+    try:
+        proc = subprocess.run(
+            [unrar_path, "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        out = f"{proc.stdout}\n{proc.stderr}".lower()
+        return "unrar-free" in out or "freeware" not in out and "rarlab" not in out and "gnu" in out
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _sevenzip_supports_rar(bin_path: str) -> bool:
+    """Return True if a 7z/7zz/7zzs binary supports RAR extraction (official 7zz/7zzs or Rar.so plugin)."""
+    name = Path(bin_path).name.lower()
+    if name in ("7zz", "7zzs"):
+        return True
+    try:
+        proc = subprocess.run(
+            [bin_path, "i"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        out = proc.stdout or ""
+        return bool(any(line.strip().lower().endswith(" rar") or " rar5" in line.lower() or " rar " in line.lower() for line in out.splitlines()))
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def detect_archive_tools() -> dict[str, Any]:
+    """Locate CLI archive tools (including user-space 7zzs) and summarize format support."""
+    tools: dict[str, Any] = {name: _find_archive_binary(name) for name in ARCHIVE_TOOL_NAMES}
+    has_7zip_bin = bool(tools.get("7zzs") or tools.get("7zz") or tools.get("7z"))
+    supports_7z = bool(has_7zip_bin or tools.get("bsdtar") or tools.get("unar"))
+    sevenz_rar = False
+    for k in ("7zzs", "7zz", "7z"):
+        if tools.get(k) and _sevenzip_supports_rar(str(tools[k])):
+            sevenz_rar = True
+            break
+    supports_rar = bool(tools.get("unrar") or sevenz_rar or tools.get("unar") or tools.get("bsdtar"))
+    tools["supports_7z"] = supports_7z
+    tools["supports_rar"] = supports_rar
+    tools["has_full_rar"] = bool(tools.get("unrar") or sevenz_rar or tools.get("unar"))
+    return tools
+
+
+def _sniff_archive_format(archive_path: Path) -> str | None:
+    """Identify ZIP, 7z, or RAR format by magic bytes (handles .fomod and misnamed archives)."""
+    try:
+        with archive_path.open("rb") as f:
+            head = f.read(16)
+    except OSError:
+        return None
+    if head.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
+        return "zip"
+    if head.startswith(b"7z\xbc\xaf\x27\x1c"):
+        return "7z"
+    if head.startswith(b"Rar!\x1a\x07"):
+        return "rar"
+    return None
 
 
 def normalize_rel_path(rel_path: str) -> str:
@@ -214,15 +301,19 @@ def _extract_tar_stdlib(
         raise ArchiveError(f"Failed to extract TAR archive '{archive_path.name}': {exc}") from exc
 
 
-def _run_cli_tool(cmd: list[str]) -> tuple[bool, str]:
-    """Run an external extraction command, returning (success, stderr_or_stdout)."""
+def _run_cli_tool(cmd: list[str], *, timeout: float = 1800.0) -> tuple[bool, str]:
+    """Run an external extraction command non-interactively, returning (success, stderr_or_stdout)."""
     try:
         proc = subprocess.run(
             cmd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            timeout=timeout,
             check=False,
         )
+    except subprocess.TimeoutExpired:
+        return False, f"extractor timed out after {int(timeout)}s (possibly password-protected or corrupt)"
     except OSError as exc:
         return False, str(exc)
 
@@ -334,9 +425,28 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> Path:
 
     name_lower = archive_path.name.lower()
     tools = detect_archive_tools()
+    sniffed = _sniff_archive_format(archive_path)
+
+    # Determine effective format: magic bytes override .fomod or misnamed extensions
+    tar_suffixes = (".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst")
+    is_tar_ext = any(name_lower.endswith(sfx) for sfx in tar_suffixes)
+    if sniffed in ("zip", "7z", "rar"):
+        fmt = sniffed
+    elif name_lower.endswith(".zip"):
+        fmt = "zip"
+    elif name_lower.endswith(".7z"):
+        fmt = "7z"
+    elif name_lower.endswith(".rar"):
+        fmt = "rar"
+    elif is_tar_ext:
+        fmt = "tar"
+    elif name_lower.endswith(".fomod"):
+        fmt = "zip"
+    else:
+        fmt = ""
 
     # 1. ZIP archives: prefer stdlib zipfile, fall back to CLI tools on unsupported codecs (e.g. Deflate64)
-    if name_lower.endswith(".zip"):
+    if fmt == "zip":
         try:
             _extract_zip(archive_path, dest_dir)
             return dest_dir
@@ -344,17 +454,17 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> Path:
             # Unsupported compression codec in stdlib zipfile; try CLI fallbacks
             _clean_dir(dest_dir)
             attempts: list[tuple[str, list[str]]] = []
-            for key in ("7z", "7zz"):
+            for key in ("7zzs", "7zz", "7z"):
                 if tools.get(key):
-                    attempts.append((key, [tools[key], "x", "-y", f"-o{dest_dir}", str(archive_path)]))
+                    attempts.append((key, [str(tools[key]), "x", "-y", "-p", f"-o{dest_dir}", str(archive_path)]))
             if tools.get("bsdtar"):
-                attempts.append(("bsdtar", [tools["bsdtar"], "-xf", str(archive_path), "-C", str(dest_dir)]))
+                attempts.append(("bsdtar", [str(tools["bsdtar"]), "-xf", str(archive_path), "-C", str(dest_dir)]))
             if tools.get("unzip"):
-                attempts.append(("unzip", [tools["unzip"], "-oq", str(archive_path), "-d", str(dest_dir)]))
+                attempts.append(("unzip", [str(tools["unzip"]), "-oq", str(archive_path), "-d", str(dest_dir)]))
             if not attempts:
                 raise ArchiveError(
                     f"ZIP archive '{archive_path.name}' uses an unsupported compression method and no CLI "
-                    "extractor (7z, 7zz, bsdtar, unzip) was found. Install p7zip-full/7zip or libarchive-tools."
+                    "extractor (7zzs, 7zz, 7z, bsdtar, unzip) was found. Install 7zip/p7zip-full or libarchive-tools."
                 )
             errors: list[str] = []
             for tool_name, cmd in attempts:
@@ -367,19 +477,21 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> Path:
             raise ArchiveError(f"Failed to extract ZIP archive '{archive_path.name}': {'; '.join(errors)}")
 
     # 2. 7-Zip archives
-    if name_lower.endswith(".7z"):
+    if fmt == "7z":
         attempts = []
-        for key in ("7z", "7zz"):
+        for key in ("7zzs", "7zz", "7z"):
             if tools.get(key):
-                attempts.append((key, [tools[key], "x", "-y", f"-o{dest_dir}", str(archive_path)]))
+                attempts.append((key, [str(tools[key]), "x", "-y", "-p", f"-o{dest_dir}", str(archive_path)]))
         if tools.get("bsdtar"):
-            attempts.append(("bsdtar", [tools["bsdtar"], "-xf", str(archive_path), "-C", str(dest_dir)]))
+            attempts.append(("bsdtar", [str(tools["bsdtar"]), "-xf", str(archive_path), "-C", str(dest_dir)]))
+        if tools.get("unar"):
+            attempts.append(("unar", [str(tools["unar"]), "-f", "-q", "-o", str(dest_dir), str(archive_path)]))
 
         if not attempts:
             raise ArchiveError(
                 "Cannot extract .7z archive: no extractor found. "
-                "Install 7-Zip (e.g. 'sudo apt install p7zip-full', 'sudo pacman -S 7zip', "
-                "or 'sudo dnf install p7zip p7zip-plugins') or bsdtar."
+                "On Linux Mint/Ubuntu run 'sudo apt install p7zip-full unrar' (or '7zip unrar'). "
+                "On SteamOS/immutable Linux, place the static 7zzs binary in ~/.local/share/f04mm/bin/ or install bsdtar."
             )
 
         errors = []
@@ -393,23 +505,29 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> Path:
         raise ArchiveError(f"Failed to extract .7z archive '{archive_path.name}': {'; '.join(errors)}")
 
     # 3. RAR archives
-    if name_lower.endswith(".rar"):
+    if fmt == "rar":
         attempts = []
         if tools.get("unrar"):
-            # unrar requires a trailing separator on the destination directory
+            unrar_bin = str(tools["unrar"])
             dest_arg = str(dest_dir).rstrip(os.sep) + os.sep
-            attempts.append(("unrar", [tools["unrar"], "x", "-o+", "-y", str(archive_path), dest_arg]))
-        for key in ("7z", "7zz"):
+            if _is_unrar_free(unrar_bin):
+                attempts.append(("unrar-free", [unrar_bin, "-x", "-f", str(archive_path), dest_arg]))
+            else:
+                attempts.append(("unrar", [unrar_bin, "x", "-o+", "-y", "-p-", str(archive_path), dest_arg]))
+                attempts.append(("unrar-free-fallback", [unrar_bin, "-x", "-f", str(archive_path), dest_arg]))
+        for key in ("7zzs", "7zz", "7z"):
             if tools.get(key):
-                attempts.append((key, [tools[key], "x", "-y", f"-o{dest_dir}", str(archive_path)]))
+                attempts.append((key, [str(tools[key]), "x", "-y", "-p", f"-o{dest_dir}", str(archive_path)]))
+        if tools.get("unar"):
+            attempts.append(("unar", [str(tools["unar"]), "-f", "-q", "-o", str(dest_dir), str(archive_path)]))
         if tools.get("bsdtar"):
-            attempts.append(("bsdtar", [tools["bsdtar"], "-xf", str(archive_path), "-C", str(dest_dir)]))
+            attempts.append(("bsdtar", [str(tools["bsdtar"]), "-xf", str(archive_path), "-C", str(dest_dir)]))
 
         if not attempts:
             raise ArchiveError(
                 "Cannot extract .rar archive: no extractor found. "
-                "Install unrar or 7-Zip (e.g. 'sudo apt install unrar p7zip-full', "
-                "'sudo pacman -S unrar 7zip', or 'sudo dnf install unrar p7zip-plugins')."
+                "On Linux Mint/Ubuntu run 'sudo apt install unrar p7zip-full'. "
+                "On SteamOS/immutable Linux, place the official static 7zzs binary in ~/.local/share/f04mm/bin/."
             )
 
         errors = []
@@ -423,11 +541,10 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> Path:
         raise ArchiveError(f"Failed to extract .rar archive '{archive_path.name}': {'; '.join(errors)}")
 
     # 4. TAR family (.tar, .tar.gz, .tgz, .tar.xz, .tar.bz2, .tar.zst)
-    tar_suffixes = (".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst")
-    if any(name_lower.endswith(sfx) for sfx in tar_suffixes):
+    if fmt == "tar":
         errors = []
         if tools.get("bsdtar"):
-            ok, err = _run_cli_tool([tools["bsdtar"], "-xf", str(archive_path), "-C", str(dest_dir)])
+            ok, err = _run_cli_tool([str(tools["bsdtar"]), "-xf", str(archive_path), "-C", str(dest_dir)])
             if ok:
                 _sanitize_extracted_tree(dest_dir)
                 return dest_dir
@@ -444,10 +561,10 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> Path:
 
         # 7z/7zz handles plain .tar directly (and compressed tar if single-layer)
         if name_lower.endswith(".tar"):
-            for key in ("7z", "7zz"):
+            for key in ("7zzs", "7zz", "7z"):
                 if tools.get(key):
                     _clean_dir(dest_dir)
-                    ok, err = _run_cli_tool([tools[key], "x", "-y", f"-o{dest_dir}", str(archive_path)])
+                    ok, err = _run_cli_tool([str(tools[key]), "x", "-y", "-p", f"-o{dest_dir}", str(archive_path)])
                     if ok:
                         _sanitize_extracted_tree(dest_dir)
                         return dest_dir
@@ -462,7 +579,7 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> Path:
 
     raise ArchiveError(
         f"Unsupported archive format for '{archive_path.name}'. "
-        "Supported formats: .zip, .7z, .rar, .tar, .tar.gz, .tgz, .tar.xz, .tar.bz2, .tar.zst."
+        "Supported formats: .zip, .7z, .rar, .fomod, .tar, .tar.gz, .tgz, .tar.xz, .tar.bz2, .tar.zst."
     )
 
 
@@ -679,9 +796,19 @@ def stage_directory(
                 staging_dir, rel_parts, normalize_case=normalize_case
             )
             dest_file.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_file, dest_file)
+            _link_or_copy_file(src_file, dest_file)
             size = dest_file.stat().st_size
             norm = normalize_rel_path(rel_posix)
             staged[norm] = (rel_posix, norm, size)
 
     return sorted(staged.values(), key=lambda item: item[1])
+
+
+def _link_or_copy_file(src_file: Path, dest_file: Path) -> None:
+    """Hardlink on same filesystem (saves 3x peak disk usage on Steam Deck), falling back to copy2."""
+    try:
+        if dest_file.exists() or dest_file.is_symlink():
+            dest_file.unlink()
+        os.link(str(src_file), str(dest_file))
+    except OSError:
+        shutil.copy2(src_file, dest_file)
