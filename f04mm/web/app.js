@@ -19,6 +19,10 @@
       title: "Nexus Mods",
       subtitle: "API authentication, mod lookup, NXM links, and trending mods",
     },
+    collections: {
+      title: "Nexus Collections",
+      subtitle: "Browse curated mod lists and 1-click install with Nexus Mods Premium",
+    },
     downloads: {
       title: "Downloads & Manual Import",
       subtitle: "Drag-and-drop archives, active download queue, and local downloads scanner",
@@ -86,6 +90,16 @@
     nexusLookup: null,
     nexusTrending: [],
     nexusTrendingLoaded: false,
+    collections: [],
+    collectionsBrowse: [],
+    collectionsBrowseMeta: { total_count: 0, offset: 0, count: 12 },
+    collectionsBrowseLoaded: false,
+    collectionsInspect: null,
+    collectionsInspectFilter: "all",
+    collectionsInspectSearch: "",
+    collectionsSelectedIndices: new Set(),
+    collectionsExpandedIds: new Set(),
+    collectionsItemFilter: {},
     fsModal: {
       open: false,
       targetInputId: null,
@@ -361,6 +375,12 @@
         subtitle: `API authentication, mod lookup, NXM links, and trending ${g.display_name} mods`,
       };
     }
+    if (tabName === "collections") {
+      return {
+        title: "Nexus Collections",
+        subtitle: `Browse and 1-click install curated ${g.display_name} mod lists (Nexus Premium)`,
+      };
+    }
     if (tabName === "plugins") {
       const ptxt = g.plugins_txt_name || "plugins.txt";
       const exts = g.supports_esl ? ".esm / .esl / .esp" : ".esm / .esp";
@@ -488,6 +508,15 @@
       $("nexus-lookup-input").placeholder = `https://www.nexusmods.com/${domain}/mods/${exId}  or  ${exId}  or  nxm://${domain}/...`;
     }
     if ($("nexus-trending-title")) $("nexus-trending-title").textContent = `Trending ${gName} Mods`;
+    if ($("collections-lookup-subtitle")) {
+      $("collections-lookup-subtitle").innerHTML = `Paste any ${escapeHtml(gName)} Nexus Collection URL, slug, or <code class="mono">nxm://</code> collection link.`;
+    }
+    if ($("collections-lookup-input")) {
+      $("collections-lookup-input").placeholder = `https://www.nexusmods.com/games/${domain}/collections/<slug>  or  nxm://${domain}/collections/...`;
+    }
+    if ($("collections-browse-title")) {
+      $("collections-browse-title").textContent = `Browse ${gName} Collections`;
+    }
 
     if ($("plugins-card-subtitle")) {
       $("plugins-card-subtitle").innerHTML = `Manage active plugins and write ${escapeHtml(gName)}'s <code class="mono">${escapeHtml(ptxtName)}</code> and <code class="mono">loadorder.txt</code>.`;
@@ -791,9 +820,15 @@
       state.nexusLookup = null;
       state.nexusTrending = [];
       state.nexusTrendingLoaded = false;
+      state.collections = [];
+      state.collectionsBrowse = [];
+      state.collectionsBrowseLoaded = false;
+      state.collectionsInspect = null;
+      state.collectionsSelectedIndices = new Set();
       state.pluginsDirty = false;
       if ($("discover-results")) $("discover-results").classList.add("hidden");
       if ($("nexus-lookup-result")) $("nexus-lookup-result").classList.add("hidden");
+      if ($("collections-inspect-result")) $("collections-inspect-result").classList.add("hidden");
       showF4seActionNotice("");
 
       applyGameBranding();
@@ -802,18 +837,23 @@
       renderHealth();
       renderF4se();
       renderF4seReleases();
+      renderCollectionsPremiumBanner();
       populateSetupInputs();
       populateSettingsForm();
 
       await Promise.allSettled([
         loadMods(),
         loadDownloads(),
+        loadCollections(),
         loadPlugins(),
         loadDisplaySettings(false),
         loadF4seReleases(false),
       ]);
       if (state.activeTab === "nexus" && state.config.has_nexus_api_key) {
         loadNexusTrending(false);
+      }
+      if (state.activeTab === "collections") {
+        loadBrowseCollections({ reset: true, showFeedback: false });
       }
       applyStatusUI();
       renderGameSwitcher();
@@ -861,6 +901,12 @@
       renderNexusAuth();
       if (state.config.has_nexus_api_key && !state.nexusTrendingLoaded) {
         loadNexusTrending(false);
+      }
+    } else if (tabName === "collections") {
+      renderCollectionsPremiumBanner();
+      loadCollections();
+      if (!state.collectionsBrowseLoaded) {
+        loadBrowseCollections({ reset: true, showFeedback: false });
       }
     }
   }
@@ -1022,6 +1068,25 @@
       nexusPillText.textContent = "Connect Nexus";
       nexusBadge.textContent = "OFF";
       nexusBadge.className = "nav-badge";
+    }
+
+    // Collections sidebar badge
+    const collBadge = $("badge-collections");
+    if (collBadge) {
+      const runningColl = state.collections.find((c) => c.is_running || c.status === "running");
+      if (runningColl) {
+        const done = Number(runningColl.processed_mods || 0);
+        const tot = Number(runningColl.total_mods || 0);
+        collBadge.textContent = tot > 0 ? `${done}/${tot}` : "RUN";
+        collBadge.className = "nav-badge mono badge-warn badge-pulse";
+      } else if (state.collections.length > 0) {
+        collBadge.textContent = String(state.collections.length);
+        collBadge.className = "nav-badge mono badge-ok";
+      } else {
+        const isPrem = Boolean(hasKey && user && user.is_premium);
+        collBadge.textContent = "PRO";
+        collBadge.className = `nav-badge mono ${isPrem ? "badge-warn" : ""}`;
+      }
     }
 
     // Deploy button pulse
@@ -2781,6 +2846,12 @@
       state.config = data.config || state.config;
       if (data.rate_limits) state.rateLimits = data.rate_limits;
       renderNexusAuth();
+      renderCollectionsPremiumBanner();
+      if (state.collectionsInspect) {
+        state.collectionsInspect.is_premium = isNexusPremium();
+        state.collectionsInspect.has_api_key = Boolean(state.config && state.config.has_nexus_api_key);
+        renderCollectionInspect();
+      }
       applyStatusUI();
       const uname = (data.user && (data.user.name || data.user.username)) || "Nexus User";
       toast("Nexus Connected", `Signed in as ${uname}.`, "ok");
@@ -2806,6 +2877,12 @@
       state.f4seReleasesMeta = { loaded: false, live_fetched: false, sources: [], nexus_connected: false, fetch_error: "", game_runtime: "", recommended: null };
       renderF4seReleases();
       renderNexusAuth();
+      renderCollectionsPremiumBanner();
+      if (state.collectionsInspect) {
+        state.collectionsInspect.is_premium = false;
+        state.collectionsInspect.has_api_key = false;
+        renderCollectionInspect();
+      }
       applyStatusUI();
       toast("Nexus Disconnected", "API key cleared from local configuration.", "info");
     } catch (err) {
@@ -2832,6 +2909,12 @@
       if (data.rate_limits) {
         state.rateLimits = data.rate_limits;
         renderRateLimits();
+      }
+      if (data.mode === "collection") {
+        applyCollectionInspectData(data);
+        switchTab("collections");
+        toast("Collection Loaded", `Inspecting "${(data.collection && data.collection.name) || "Collection"}".`, "ok", 3500);
+        return;
       }
       state.nexusLookup = data;
       renderNexusLookupResult(data);
@@ -3298,6 +3381,860 @@
         `;
       })
       .join("");
+  }
+
+  // ================= TAB 3B: NEXUS COLLECTIONS (PREMIUM) =================
+
+  function isNexusPremium() {
+    const cfg = state.config || {};
+    const user = cfg.nexus_user || {};
+    return Boolean(cfg.has_nexus_api_key && user.is_premium);
+  }
+
+  function renderCollectionsPremiumBanner() {
+    const banner = $("collections-premium-banner");
+    if (!banner) return;
+    const cfg = state.config || {};
+    const hasKey = Boolean(cfg.has_nexus_api_key);
+    const user = cfg.nexus_user || {};
+    const prem = isNexusPremium();
+
+    if (prem) {
+      banner.className = "alert-banner";
+      banner.style.background = "var(--emerald-bg)";
+      banner.style.borderColor = "var(--emerald-border)";
+      banner.innerHTML = `
+        <div class="alert-banner-body">
+          <span><strong>Nexus Mods Premium Active (${escapeHtml(user.name || user.username || "Premium")}):</strong> 1-click automated Collection downloads, curator FOMOD choices, and conflict priority rules are unlocked.</span>
+        </div>
+        <span class="pill pill-ok">PREMIUM</span>
+      `;
+    } else if (hasKey) {
+      banner.className = "alert-banner alert-warn";
+      banner.style.background = "";
+      banner.style.borderColor = "";
+      banner.innerHTML = `
+        <div class="alert-banner-body">
+          <span><strong>Free Nexus Account (${escapeHtml(user.name || user.username || "Free")}):</strong> You can browse and inspect any Collection below. Automated 1-click Collection downloads require <strong>Nexus Mods Premium</strong>.</span>
+        </div>
+        <a class="btn btn-amber btn-sm" href="https://users.nexusmods.com/account/billing/premium" target="_blank" rel="noopener noreferrer">Upgrade to Premium ↗</a>
+      `;
+    } else {
+      banner.className = "alert-banner alert-warn";
+      banner.style.background = "";
+      banner.style.borderColor = "";
+      banner.innerHTML = `
+        <div class="alert-banner-body">
+          <span><strong>Sign in with Nexus Mods:</strong> Connect your Nexus Personal API Key (Premium account required for 1-click automated Collection installs).</span>
+        </div>
+        <button class="btn btn-amber btn-sm" data-jump-tab="nexus" type="button">Connect Nexus Account →</button>
+      `;
+    }
+  }
+
+  async function loadCollections() {
+    try {
+      const data = await apiFetch("/api/collections");
+      state.collections = Array.isArray(data.collections) ? data.collections : [];
+      renderCollectionsPremiumBanner();
+      renderInstalledCollections();
+      applyStatusUI();
+    } catch (err) {
+      toast("Failed to Load Collections", err.message, "error");
+    }
+  }
+
+  async function loadBrowseCollections({ reset = true, showFeedback = false } = {}) {
+    const refreshBtn = $("btn-collections-browse");
+    const searchBtn = $("btn-collections-search");
+    const moreBtn = $("btn-collections-load-more");
+    const q = ($("collections-browse-search") && $("collections-browse-search").value.trim()) || "";
+    const sort = ($("collections-browse-sort") && $("collections-browse-sort").value) || "endorsements";
+    const adult = $("collections-browse-adult") ? $("collections-browse-adult").checked : true;
+    const count = 12;
+    const offset = reset ? 0 : state.collectionsBrowse.length;
+
+    if (reset) {
+      setButtonLoading(refreshBtn, true, "Loading...");
+      setButtonLoading(searchBtn, true, "Searching...");
+    } else {
+      setButtonLoading(moreBtn, true, "Loading...");
+    }
+
+    try {
+      const qs = new URLSearchParams({
+        q,
+        sort,
+        count: String(count),
+        offset: String(offset),
+        adult: adult ? "1" : "0",
+      });
+      const data = await apiFetch(`/api/collections/browse?${qs.toString()}`);
+      const incoming = Array.isArray(data.collections) ? data.collections : [];
+      state.collectionsBrowse = reset ? incoming : [...state.collectionsBrowse, ...incoming];
+      state.collectionsBrowseMeta = {
+        total_count: Number(data.total_count ?? state.collectionsBrowse.length),
+        offset: Number(data.offset ?? offset),
+        count: Number(data.count ?? count),
+      };
+      state.collectionsBrowseLoaded = true;
+      renderBrowseCollections();
+      if (showFeedback) {
+        toast("Collections Updated", `Loaded ${state.collectionsBrowse.length} of ${state.collectionsBrowseMeta.total_count} collections.`, "ok", 2500);
+      }
+    } catch (err) {
+      const grid = $("collections-browse-grid");
+      if (grid && reset) {
+        grid.innerHTML = `<div class="empty-inline" style="color:var(--crimson);">${escapeHtml(err.message)}</div>`;
+      }
+      if (showFeedback) {
+        toast("Browse Collections Failed", err.message, "error", 5500);
+      }
+    } finally {
+      setButtonLoading(refreshBtn, false);
+      setButtonLoading(searchBtn, false);
+      setButtonLoading(moreBtn, false);
+    }
+  }
+
+  function renderBrowseCollections() {
+    const grid = $("collections-browse-grid");
+    const metaEl = $("collections-browse-meta");
+    const moreWrap = $("collections-browse-more-wrap");
+    if (!grid) return;
+
+    const list = state.collectionsBrowse || [];
+    const total = Number((state.collectionsBrowseMeta && state.collectionsBrowseMeta.total_count) || list.length);
+    if (metaEl) {
+      metaEl.textContent = list.length > 0 ? `Showing ${list.length} of ${formatCount(total)} ${activeGame().display_name} collections` : "";
+    }
+    if (moreWrap) {
+      moreWrap.classList.toggle("hidden", list.length === 0 || list.length >= total);
+    }
+
+    if (list.length === 0) {
+      grid.innerHTML = `<div class="empty-inline muted">No collections matched your search for ${escapeHtml(activeGame().display_name)}.</div>`;
+      return;
+    }
+
+    grid.innerHTML = list
+      .map((c) => {
+        const pic = safeUrl(c.picture_url || "");
+        const vers = Array.isArray(c.game_versions) && c.game_versions.length > 0 ? c.game_versions[0] : "";
+        return `
+          <button
+            class="trending-card coll-browse-card"
+            data-coll-slug="${escapeHtml(c.slug)}"
+            data-coll-domain="${escapeHtml(c.domain || "")}"
+            type="button"
+          >
+            ${
+              pic
+                ? `<img class="trending-thumb" data-fallback-hide="1" src="${escapeHtml(pic)}" alt="${escapeHtml(c.name || "")}" loading="lazy" />`
+                : `<div class="trending-thumb" style="display:flex;align-items:center;justify-content:center;color:var(--text-dim);">No Cover</div>`
+            }
+            <div class="trending-body">
+              <div class="trending-title">${escapeHtml(c.name || c.slug)}</div>
+              <div class="trending-summary">${escapeHtml(c.summary || "Click to inspect included mods and requirements.")}</div>
+              <div class="coll-browse-badges">
+                <span class="pill pill-muted mono">${Number(c.mod_count || 0)} mods</span>
+                ${c.total_size ? `<span class="pill pill-blue mono">${formatBytes(c.total_size)}</span>` : ""}
+                ${vers ? `<span class="pill pill-muted mono">v${escapeHtml(vers)}</span>` : ""}
+                ${c.adult_content ? `<span class="pill pill-warn">18+</span>` : ""}
+              </div>
+              <div class="trending-meta">
+                <span>by ${escapeHtml(c.author || "Unknown")}</span>
+                <span class="mono">★ ${formatCount(c.endorsements || 0)}${c.overall_rating ? ` · ${escapeHtml(c.overall_rating)}%` : ""}</span>
+              </div>
+            </div>
+          </button>
+        `;
+      })
+      .join("");
+  }
+
+  function applyCollectionInspectData(data) {
+    state.collectionsInspect = data;
+    state.collectionsInspectFilter = "all";
+    state.collectionsInspectSearch = "";
+    const items = Array.isArray(data && data.items) ? data.items : [];
+    const sel = new Set();
+    for (const it of items) {
+      if (!it.optional) {
+        sel.add(Number(it.item_index));
+      }
+    }
+    state.collectionsSelectedIndices = sel;
+    if (data && data.collection) {
+      if ($("collections-lookup-input")) {
+        $("collections-lookup-input").value = data.collection.web_url || data.collection.slug || "";
+      }
+      if ($("collections-revision-input")) {
+        $("collections-revision-input").value = data.collection.revision_number ? String(data.collection.revision_number) : "";
+      }
+    }
+    renderCollectionInspect();
+  }
+
+  async function inspectCollection(rawInput, { revision = null, domain = null } = {}) {
+    const inputVal = (rawInput !== undefined ? rawInput : $("collections-lookup-input").value).trim();
+    if (!inputVal) {
+      toast("Enter a Collection URL or Slug", "Paste a Nexus Collection URL, slug, or nxm:// link.", "warn");
+      return;
+    }
+    const revInput = $("collections-revision-input");
+    const revVal = revision !== null ? revision : (revInput && revInput.value.trim() ? Number(revInput.value.trim()) : null);
+    const btn = $("btn-collections-inspect");
+    setButtonLoading(btn, true, "Inspecting...");
+    try {
+      const body = { input: inputVal, fetch_manifest: false };
+      if (revVal && revVal > 0) body.revision = revVal;
+      if (domain) body.domain = domain;
+      const data = await apiFetch("/api/collections/inspect", {
+        method: "POST",
+        body,
+      });
+      applyCollectionInspectData(data);
+    } catch (err) {
+      toast("Inspect Collection Failed", err.message, "error", 6500);
+    } finally {
+      setButtonLoading(btn, false);
+    }
+  }
+
+  function computeSelectedCollectionTotals() {
+    const data = state.collectionsInspect;
+    const items = (data && Array.isArray(data.items)) ? data.items : [];
+    const skipInstalled = $("coll-opt-skip-installed") ? $("coll-opt-skip-installed").checked : true;
+    let totalCount = 0;
+    let downloadCount = 0;
+    let downloadBytes = 0;
+    let externalCount = 0;
+    for (const it of items) {
+      if (!state.collectionsSelectedIndices.has(Number(it.item_index))) continue;
+      totalCount += 1;
+      if (it.source_type !== "nexus" && it.source_type !== "bundle") {
+        externalCount += 1;
+        continue;
+      }
+      if (skipInstalled && it.already_installed) continue;
+      downloadCount += 1;
+      downloadBytes += Number(it.size_bytes || 0);
+    }
+    return { totalCount, downloadCount, downloadBytes, externalCount };
+  }
+
+  function updateCollectionInstallButtonSummary() {
+    const btn = $("btn-coll-start-install");
+    const summary = $("coll-install-selection-summary");
+    const totals = computeSelectedCollectionTotals();
+    if (summary) {
+      summary.textContent = `${totals.totalCount} selected · ${totals.downloadCount} to download (${formatBytes(totals.downloadBytes)})${totals.externalCount > 0 ? ` · ${totals.externalCount} external/manual` : ""}`;
+    }
+    if (btn && isNexusPremium() && !btn.dataset.origHtml) {
+      const unsupported = Boolean(state.collectionsInspect && state.collectionsInspect.unsupported_game);
+      btn.disabled = totals.totalCount === 0 || unsupported;
+      btn.textContent = `Install Collection (${totals.downloadCount} mod${totals.downloadCount === 1 ? "" : "s"} · ${formatBytes(totals.downloadBytes)})`;
+    }
+  }
+
+  function renderCollectionInspect() {
+    const container = $("collections-inspect-result");
+    if (!container) return;
+    const data = state.collectionsInspect;
+    if (!data || !data.collection) {
+      container.classList.add("hidden");
+      container.innerHTML = "";
+      return;
+    }
+
+    const c = data.collection;
+    const compat = data.compatibility || {};
+    const items = Array.isArray(data.items) ? data.items : [];
+    const isPrem = isNexusPremium();
+    const picUrl = safeUrl(c.picture_url || "");
+    const webUrl = safeUrl(c.web_url || "");
+
+    const mismatchBanner =
+      data.domain_mismatch && data.mismatch_game
+        ? `<div class="alert-banner alert-warn">
+            <div class="alert-banner-body">
+              <span>This collection is for <strong>${escapeHtml(data.mismatch_game.display_name)}</strong>. Starting installation will automatically switch VaultLink to ${escapeHtml(data.mismatch_game.display_name)}.</span>
+            </div>
+            <button class="btn btn-amber btn-sm btn-coll-switch-game" data-switch-game="${escapeHtml(data.mismatch_game.id)}" type="button">Switch to ${escapeHtml(data.mismatch_game.short_name)}</button>
+          </div>`
+        : data.unsupported_game
+          ? `<div class="alert-banner alert-err">
+              <div class="alert-banner-body">
+                <span><strong>Unsupported Game:</strong> This collection targets <code class="mono">${escapeHtml(c.domain)}</code>, which is not one of VaultLink's supported Bethesda titles.</span>
+              </div>
+            </div>`
+          : "";
+
+    const compatBanner =
+      compat.status === "mismatch"
+        ? `<div class="alert-banner alert-warn">
+            <div class="alert-banner-body">
+              <span><strong>⚠ Game Version Warning:</strong> ${escapeHtml(compat.message || "")}</span>
+            </div>
+          </div>`
+        : compat.status === "match"
+          ? `<div class="alert-banner" style="background:var(--emerald-bg);border-color:var(--emerald-border);">
+              <div class="alert-banner-body">
+                <span><strong>✓ Version Compatible:</strong> ${escapeHtml(compat.message || "")}</span>
+              </div>
+            </div>`
+          : "";
+
+    const notesHtml = c.installation_info
+      ? `<details class="resolved-paths-details">
+          <summary>Curator Installation Notes</summary>
+          <div class="coll-notes-box">${escapeHtml(c.installation_info)}</div>
+        </details>`
+      : "";
+
+    const optItems = items.filter((i) => i.optional);
+    const allOptSelected = optItems.length > 0 && optItems.every((i) => state.collectionsSelectedIndices.has(Number(i.item_index)));
+
+    const totals = computeSelectedCollectionTotals();
+    const installActionHtml = isPrem
+      ? `<button id="btn-coll-start-install" class="btn btn-primary" type="button" ${totals.totalCount === 0 || data.unsupported_game ? "disabled" : ""}>Install Collection (${totals.downloadCount} mod${totals.downloadCount === 1 ? "" : "s"} · ${formatBytes(totals.downloadBytes)})</button>`
+      : `<div class="btn-group">
+          <button id="btn-coll-start-install" class="btn btn-secondary" type="button" disabled title="Automated 1-click Collection downloads require Nexus Mods Premium">Nexus Premium Required</button>
+          ${webUrl ? `<a class="btn btn-amber" href="${escapeHtml(webUrl)}" target="_blank" rel="noopener noreferrer">Open Collection on Nexus ↗</a>` : ""}
+        </div>`;
+
+    container.innerHTML = `
+      ${mismatchBanner}
+      <div class="nexus-mod-hero">
+        ${
+          picUrl
+            ? `<img class="nexus-mod-thumb" referrerpolicy="no-referrer" data-fallback-hide="1" src="${escapeHtml(picUrl)}" alt="${escapeHtml(c.name)}" />`
+            : `<div class="nexus-mod-thumb-placeholder">No Cover Image</div>`
+        }
+        <div class="nexus-mod-body">
+          <div class="nexus-mod-header">
+            <div>
+              <h3>${escapeHtml(c.name)}</h3>
+              <div class="muted small">by <strong>${escapeHtml(c.author || "Unknown")}</strong> · Slug <span class="mono">${escapeHtml(c.slug)}</span> · Revision <span class="mono">#${Number(c.revision_number || 1)}</span>${c.latest_revision && c.latest_revision !== c.revision_number ? ` (Latest #${Number(c.latest_revision)})` : ""}</div>
+            </div>
+            <div class="btn-group">
+              ${webUrl ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(webUrl)}" target="_blank" rel="noopener noreferrer">Open on Nexus ↗</a>` : ""}
+              <button id="btn-coll-inspect-close" class="btn btn-secondary btn-sm" type="button">Close</button>
+            </div>
+          </div>
+          <div class="nexus-mod-stats">
+            <span class="pill pill-muted mono">${Number(c.required_count || 0)} required${c.optional_count ? ` + ${Number(c.optional_count)} optional` : ""}</span>
+            <span class="pill pill-blue mono">${formatBytes(c.total_size || 0)}</span>
+            ${c.endorsements ? `<span class="pill pill-ok">★ ${formatCount(c.endorsements)}</span>` : ""}
+            ${c.overall_rating ? `<span class="pill pill-ok">${escapeHtml(c.overall_rating)}% rating</span>` : ""}
+            ${c.already_installed_count ? `<span class="pill pill-ok">${Number(c.already_installed_count)} already installed</span>` : ""}
+            ${c.external_count ? `<span class="pill pill-warn">${Number(c.external_count)} external</span>` : ""}
+          </div>
+          ${c.summary ? `<div class="small muted">${escapeHtml(c.summary)}</div>` : ""}
+        </div>
+      </div>
+
+      ${compatBanner}
+      ${notesHtml}
+
+      <div class="coll-options-card">
+        <div class="coll-options-grid">
+          <label class="f4se-inline-check" ${optItems.length === 0 ? 'style="opacity:0.55;"' : ""}>
+            <input id="coll-opt-include-optional" type="checkbox" ${allOptSelected ? "checked" : ""} ${optItems.length === 0 ? "disabled" : ""} />
+            <span>Include Optional Mods (${optItems.length})</span>
+          </label>
+          <label class="f4se-inline-check">
+            <input id="coll-opt-skip-installed" type="checkbox" checked />
+            <span>Skip Already-Installed Mods</span>
+          </label>
+          <label class="f4se-inline-check">
+            <input id="coll-opt-auto-deploy" type="checkbox" checked />
+            <span>Auto-Deploy When Finished</span>
+          </label>
+          <label class="f4se-inline-check">
+            <span class="muted">Parallel Downloads:</span>
+            <select id="coll-opt-concurrency" class="input" style="width:auto;padding:4px 8px;">
+              <option value="2">2</option>
+              <option value="3" selected>3 (Recommended)</option>
+              <option value="4">4</option>
+              <option value="5">5</option>
+            </select>
+          </label>
+        </div>
+        <div class="coll-options-footer">
+          <span id="coll-install-selection-summary" class="muted small mono">${totals.totalCount} selected · ${totals.downloadCount} to download (${formatBytes(totals.downloadBytes)})</span>
+          ${installActionHtml}
+        </div>
+      </div>
+
+      <div class="coll-preview-box">
+        <div class="coll-preview-toolbar">
+          <div class="segmented" id="coll-preview-filter-group">
+            <button class="seg-btn ${state.collectionsInspectFilter === "all" ? "active" : ""}" data-coll-filter="all" type="button">All (${items.length})</button>
+            <button class="seg-btn ${state.collectionsInspectFilter === "required" ? "active" : ""}" data-coll-filter="required" type="button">Required (${Number(c.required_count || 0)})</button>
+            <button class="seg-btn ${state.collectionsInspectFilter === "optional" ? "active" : ""}" data-coll-filter="optional" type="button">Optional (${Number(c.optional_count || 0)})</button>
+            <button class="seg-btn ${state.collectionsInspectFilter === "external" ? "active" : ""}" data-coll-filter="external" type="button">External (${Number(c.external_count || 0)})</button>
+          </div>
+          <input id="coll-preview-search" type="search" class="input" style="max-width:260px;" placeholder="Filter mods in collection..." value="${escapeHtml(state.collectionsInspectSearch)}" />
+        </div>
+        <div id="coll-preview-list" class="coll-preview-list"></div>
+      </div>
+    `;
+    container.classList.remove("hidden");
+    renderCollectionPreviewList();
+  }
+
+  function renderCollectionPreviewList() {
+    const listEl = $("coll-preview-list");
+    const data = state.collectionsInspect;
+    if (!listEl || !data) return;
+
+    const items = Array.isArray(data.items) ? data.items : [];
+    const flt = state.collectionsInspectFilter || "all";
+    const q = (state.collectionsInspectSearch || "").trim().toLowerCase();
+
+    const filtered = items.filter((it) => {
+      if (flt === "required" && it.optional) return false;
+      if (flt === "optional" && !it.optional) return false;
+      if (flt === "external" && (it.source_type === "nexus" || it.source_type === "bundle")) return false;
+      if (q) {
+        const hay = `${it.mod_name || ""} ${it.file_name || ""} ${it.author || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<div class="empty-inline muted">No mods match this filter.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered
+      .map((it) => {
+        const idx = Number(it.item_index);
+        const checked = state.collectionsSelectedIndices.has(idx);
+        const extUrl = safeUrl(it.external_url || "");
+        const isExt = it.source_type !== "nexus" && it.source_type !== "bundle";
+        return `
+          <div class="coll-item-row">
+            <div class="coll-item-left">
+              <input
+                type="checkbox"
+                class="coll-preview-item-cb"
+                data-item-idx="${idx}"
+                ${checked ? "checked" : ""}
+                ${!it.optional ? "disabled title=\"Required by collection\"" : ""}
+              />
+              <div class="coll-item-main">
+                <div class="coll-item-title-row">
+                  <strong>${escapeHtml(it.mod_name || `Mod #${idx + 1}`)}</strong>
+                  ${it.version ? `<span class="pill pill-muted mono">v${escapeHtml(it.version)}</span>` : ""}
+                  ${it.optional ? `<span class="pill pill-blue">Optional</span>` : `<span class="pill pill-muted">Required</span>`}
+                  ${it.already_installed ? `<span class="pill pill-ok">Installed ✓</span>` : ""}
+                  ${isExt ? `<span class="pill pill-warn">External</span>` : ""}
+                </div>
+                <div class="muted small mono truncate">
+                  ${escapeHtml(it.file_name || (it.author ? `by ${it.author}` : ""))}
+                  ${it.size_bytes ? ` · ${formatBytes(it.size_bytes)}` : ""}
+                </div>
+              </div>
+            </div>
+            ${
+              extUrl
+                ? `<a class="btn btn-secondary btn-xs" href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">Link ↗</a>`
+                : ""
+            }
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function startCollectionInstall() {
+    const data = state.collectionsInspect;
+    if (!data || !data.collection) return;
+    if (!isNexusPremium()) {
+      toast("Nexus Premium Required", "Automated 1-click Collection downloads require a Nexus Mods Premium account.", "warn", 5500);
+      return;
+    }
+    const c = data.collection;
+    const compat = data.compatibility || {};
+    if (compat.status === "mismatch") {
+      const conf = await confirmDialog({
+        title: "Game Version Mismatch",
+        message: `${compat.message} Installing a collection built for a different runtime version may cause crashes or broken Script Extender plugins. Continue anyway?`,
+        confirmText: "Install Anyway",
+        danger: false,
+      });
+      if (!conf.confirmed) return;
+    }
+
+    const btn = $("btn-coll-start-install");
+    setButtonLoading(btn, true, "Preparing Manifest & Queue...");
+    try {
+      const includeOptional = $("coll-opt-include-optional") ? $("coll-opt-include-optional").checked : false;
+      const skipInstalled = $("coll-opt-skip-installed") ? $("coll-opt-skip-installed").checked : true;
+      const autoDeploy = $("coll-opt-auto-deploy") ? $("coll-opt-auto-deploy").checked : true;
+      const concurrency = $("coll-opt-concurrency") ? Number($("coll-opt-concurrency").value) : 3;
+      const selectedIndices = Array.from(state.collectionsSelectedIndices);
+
+      const res = await apiFetch("/api/collections/install", {
+        method: "POST",
+        body: {
+          input: c.slug,
+          domain: c.domain,
+          revision: c.revision_number,
+          include_optional: includeOptional,
+          selected_indices: selectedIndices,
+          skip_installed: skipInstalled,
+          auto_deploy: autoDeploy,
+          concurrency,
+        },
+      });
+      if (res.collection) {
+        upsertCollectionInState(res.collection);
+        state.collectionsExpandedIds.add(res.collection.id);
+        renderInstalledCollections();
+        applyStatusUI();
+      }
+      toast("Collection Install Started", `Downloading & installing "${c.name}" (Rev #${c.revision_number})...`, "ok", 5000);
+      const card = $("collections-installed-card");
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) {
+      toast("Collection Install Failed", err.message, "error", 6500);
+    } finally {
+      setButtonLoading(btn, false);
+      updateCollectionInstallButtonSummary();
+    }
+  }
+
+  function upsertCollectionInState(coll) {
+    if (!coll || !coll.id) return;
+    const idx = state.collections.findIndex((c) => c.id === coll.id);
+    const prevStatus = idx >= 0 ? state.collections[idx].status : null;
+    if (idx >= 0) {
+      state.collections[idx] = { ...state.collections[idx], ...coll };
+    } else {
+      state.collections.unshift(coll);
+    }
+    renderInstalledCollections();
+    applyStatusUI();
+
+    if (prevStatus && prevStatus !== coll.status) {
+      if (coll.status === "completed") {
+        toast("Collection Complete", `"${coll.name}" finished installing!`, "ok", 6000);
+        loadMods();
+        loadStatus();
+        loadPlugins();
+      } else if (coll.status === "completed_with_errors") {
+        toast("Collection Finished with Errors", coll.error || `"${coll.name}" completed with some failed mods.`, "warn", 6500);
+        loadMods();
+        loadStatus();
+      } else if (coll.status === "failed") {
+        toast("Collection Failed", coll.error || `"${coll.name}" encountered an error.`, "error", 6500);
+      }
+    }
+  }
+
+  function handleCollectionItemProgress(payload) {
+    if (!payload || !payload.collection_id || !payload.item_id) return;
+    const coll = state.collections.find((c) => c.id === payload.collection_id);
+    if (!coll || !Array.isArray(coll.items)) return;
+    const item = coll.items.find((i) => Number(i.id) === Number(payload.item_id));
+    if (!item) return;
+
+    const prevStatus = item.status;
+    item.status = payload.status || item.status;
+    if (payload.bytes_downloaded !== undefined) item.bytes_downloaded = Number(payload.bytes_downloaded);
+    if (payload.size_bytes !== undefined) item.size_bytes = Number(payload.size_bytes);
+    if (payload.bytes_per_sec !== undefined) item.bytes_per_sec = Number(payload.bytes_per_sec);
+    if (payload.percent !== undefined) item.percent = Number(payload.percent);
+
+    // Fast in-place DOM update for active download bar
+    const row = document.querySelector(`.coll-transfer-row[data-coll-item-id="${payload.item_id}"]`);
+    if (row && prevStatus === item.status && item.status === "downloading") {
+      const fill = row.querySelector(".progress-fill");
+      const meta = row.querySelector(".coll-transfer-meta");
+      const pct = Number(item.percent || 0);
+      if (fill) fill.style.width = `${pct}%`;
+      if (meta) {
+        const spd = formatSpeed(item.bytes_per_sec);
+        meta.textContent = `${pct.toFixed(1)}% · ${formatBytes(item.bytes_downloaded)}${item.size_bytes ? " / " + formatBytes(item.size_bytes) : ""}${spd ? " · " + spd : ""}`;
+      }
+      return;
+    }
+
+    coll.active_items = coll.items.filter((i) => i.status === "downloading" || i.status === "installing");
+    renderInstalledCollections();
+  }
+
+  function renderInstalledCollections() {
+    const listEl = $("collections-installed-list");
+    if (!listEl) return;
+
+    if (!state.collections.length) {
+      listEl.innerHTML = `<div class="empty-inline muted">No collections installed for ${escapeHtml(activeGame().display_name)} yet. Inspect or browse a collection below to get started.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = state.collections
+      .map((c) => {
+        const st = String(c.status || "paused").toLowerCase();
+        const isRunning = Boolean(c.is_running || st === "running");
+        const pct = Number(c.percent || 0);
+        const pillCls =
+          st === "completed"
+            ? "pill-ok"
+            : isRunning
+              ? "pill-warn"
+              : st === "failed" || st === "completed_with_errors"
+                ? "pill-err"
+                : "pill-muted";
+        const statusLabel = st.replace(/_/g, " ").toUpperCase();
+        const pic = safeUrl(c.picture_url || "");
+        const items = Array.isArray(c.items) ? c.items : [];
+        const activeItems = Array.isArray(c.active_items)
+          ? c.active_items
+          : items.filter((i) => i.status === "downloading" || i.status === "installing");
+        const isExpanded = state.collectionsExpandedIds.has(c.id);
+        const itemFlt = state.collectionsItemFilter[c.id] || "all";
+
+        const activeHtml =
+          isRunning && activeItems.length > 0
+            ? `<div class="coll-active-transfers">
+                ${activeItems
+                  .map((ai) => {
+                    const aiPct = Number(ai.percent || 0);
+                    const spd = ai.status === "downloading" ? formatSpeed(ai.bytes_per_sec) : "";
+                    const metaTxt =
+                      ai.status === "installing"
+                        ? "Extracting & staging..."
+                        : `${aiPct.toFixed(1)}% · ${formatBytes(ai.bytes_downloaded)}${ai.size_bytes ? " / " + formatBytes(ai.size_bytes) : ""}${spd ? " · " + spd : ""}`;
+                    return `
+                      <div class="coll-transfer-row" data-coll-item-id="${escapeHtml(String(ai.id))}">
+                        <div class="coll-transfer-head">
+                          <span class="truncate"><strong>${escapeHtml(ai.mod_name)}</strong></span>
+                          <span class="mono muted coll-transfer-meta">${escapeHtml(metaTxt)}</span>
+                        </div>
+                        <div class="progress-track" style="height:5px;">
+                          <div class="progress-fill" style="width:${ai.status === "installing" ? 100 : aiPct}%"></div>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>`
+            : "";
+
+        let itemsDrawerHtml = "";
+        if (isExpanded) {
+          const filteredItems = items.filter((it) => {
+            if (itemFlt === "installed") return it.status === "installed" || it.status === "skipped";
+            if (itemFlt === "failed") return it.status === "failed";
+            if (itemFlt === "manual") return it.status === "manual_required";
+            if (itemFlt === "pending") return it.status === "pending" || it.status === "downloading" || it.status === "installing";
+            return true;
+          });
+          itemsDrawerHtml = `
+            <div class="coll-preview-box">
+              <div class="coll-preview-toolbar">
+                <div class="segmented" data-coll-item-filter-cid="${escapeHtml(c.id)}">
+                  <button class="seg-btn ${itemFlt === "all" ? "active" : ""}" data-flt="all" type="button">All (${items.length})</button>
+                  <button class="seg-btn ${itemFlt === "installed" ? "active" : ""}" data-flt="installed" type="button">Installed (${Number(c.completed_mods || 0) + Number(c.skipped_mods || 0)})</button>
+                  <button class="seg-btn ${itemFlt === "failed" ? "active" : ""}" data-flt="failed" type="button">Failed (${Number(c.failed_mods || 0)})</button>
+                  <button class="seg-btn ${itemFlt === "manual" ? "active" : ""}" data-flt="manual" type="button">Manual (${Number(c.manual_mods || 0)})</button>
+                </div>
+              </div>
+              <div class="coll-preview-list" style="max-height:280px;">
+                ${
+                  filteredItems.length === 0
+                    ? `<div class="empty-inline muted">No items in this category.</div>`
+                    : filteredItems
+                        .map((it) => {
+                          const ist = String(it.status || "pending");
+                          const iPill =
+                            ist === "installed" || ist === "skipped"
+                              ? "pill-ok"
+                              : ist === "failed"
+                                ? "pill-err"
+                                : ist === "manual_required" || ist === "downloading" || ist === "installing"
+                                  ? "pill-warn"
+                                  : "pill-muted";
+                          const extUrl = safeUrl(it.external_url || "");
+                          return `
+                            <div class="coll-item-row ${ist === "failed" ? "is-failed" : ist === "downloading" || ist === "installing" ? "is-active" : ""}">
+                              <div class="coll-item-main">
+                                <div class="coll-item-title-row">
+                                  <strong>${escapeHtml(it.mod_name)}</strong>
+                                  <span class="pill ${iPill}">${escapeHtml(ist.replace(/_/g, " ").toUpperCase())}</span>
+                                  ${it.has_fomod_choices ? `<span class="pill pill-blue">FOMOD Auto</span>` : ""}
+                                </div>
+                                <div class="muted small mono truncate">
+                                  Phase ${Number(it.phase || 0)}${it.file_name ? ` · ${escapeHtml(it.file_name)}` : ""}${it.size_bytes ? ` · ${formatBytes(it.size_bytes)}` : ""}
+                                </div>
+                                ${it.error ? `<div class="small" style="color:var(--crimson);margin-top:2px;">${escapeHtml(it.error)}</div>` : ""}
+                              </div>
+                              ${
+                                ist === "manual_required" && extUrl
+                                  ? `<a class="btn btn-amber btn-xs" href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">Download Manually ↗</a>`
+                                  : ""
+                              }
+                            </div>
+                          `;
+                        })
+                        .join("")
+                }
+              </div>
+            </div>
+          `;
+        }
+
+        const canResume = !isRunning && (st === "paused" || st === "failed" || st === "cancelled" || st === "completed_with_errors");
+
+        return `
+          <div class="coll-run-card ${isRunning ? "is-running" : ""}" data-coll-id="${escapeHtml(c.id)}">
+            <div class="coll-run-top">
+              <div class="coll-run-head-left">
+                ${pic ? `<img class="coll-run-thumb" data-fallback-hide="1" src="${escapeHtml(pic)}" alt="" />` : ""}
+                <div class="flex-1">
+                  <div class="coll-item-title-row">
+                    <strong>${escapeHtml(c.name || c.slug)}</strong>
+                    <span class="pill ${pillCls}">${escapeHtml(statusLabel)}</span>
+                    <span class="pill pill-muted mono">Rev #${Number(c.revision_number || 1)}</span>
+                    ${c.manifest_loaded ? `<span class="pill pill-blue" title="Loaded collection.json FOMOD choices & conflict rules">manifest ✓</span>` : ""}
+                  </div>
+                  <div class="muted small">
+                    by ${escapeHtml(c.author || "Unknown")} · <span class="mono">${escapeHtml(c.slug)}</span>
+                  </div>
+                </div>
+              </div>
+              <div class="btn-group">
+                ${
+                  isRunning
+                    ? `<button class="btn btn-secondary btn-sm btn-coll-pause" data-cid="${escapeHtml(c.id)}" type="button">Pause</button>
+                       <button class="btn btn-danger-outline btn-sm btn-coll-cancel" data-cid="${escapeHtml(c.id)}" type="button">Cancel</button>`
+                    : ""
+                }
+                ${
+                  canResume
+                    ? `<button class="btn btn-primary btn-sm btn-coll-resume" data-cid="${escapeHtml(c.id)}" type="button">${Number(c.failed_mods || 0) > 0 ? "Retry Failed / Resume" : "Resume"}</button>`
+                    : ""
+                }
+                <button class="btn btn-secondary btn-sm btn-coll-toggle-items" data-cid="${escapeHtml(c.id)}" type="button">${isExpanded ? "Hide Mods" : `Mods (${items.length})`}</button>
+                ${
+                  !isRunning
+                    ? `<button class="btn btn-danger-outline btn-sm btn-coll-delete" data-cid="${escapeHtml(c.id)}" type="button">Remove</button>`
+                    : ""
+                }
+              </div>
+            </div>
+
+            <div>
+              <div class="coll-run-stats">
+                <span class="mono">${pct.toFixed(1)}% (${Number(c.processed_mods || 0)} / ${Number(c.total_mods || 0)} mods)</span>
+                <div class="btn-group">
+                  <span class="pill pill-ok mono">${Number(c.completed_mods || 0)} installed</span>
+                  ${c.skipped_mods ? `<span class="pill pill-muted mono">${Number(c.skipped_mods)} skipped</span>` : ""}
+                  ${c.failed_mods ? `<span class="pill pill-err mono">${Number(c.failed_mods)} failed</span>` : ""}
+                  ${c.manual_mods ? `<span class="pill pill-warn mono">${Number(c.manual_mods)} manual</span>` : ""}
+                </div>
+              </div>
+              <div class="progress-track" style="margin-top:6px;">
+                <div class="progress-fill" style="width:${pct}%"></div>
+              </div>
+            </div>
+
+            ${c.error ? `<div class="small" style="color:var(--crimson);">${escapeHtml(c.error)}</div>` : ""}
+            ${activeHtml}
+            ${itemsDrawerHtml}
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function pauseCollectionById(cid, btn) {
+    setButtonLoading(btn, true, "Pausing...");
+    try {
+      const data = await apiFetch(`/api/collections/${encodeURIComponent(cid)}/pause`, { method: "POST" });
+      if (data.collection) upsertCollectionInState(data.collection);
+      toast("Collection Paused", "Active transfers paused. Resume anytime.", "info");
+    } catch (err) {
+      toast("Pause Failed", err.message, "error");
+    } finally {
+      setButtonLoading(btn, false);
+    }
+  }
+
+  async function resumeCollectionById(cid, btn) {
+    setButtonLoading(btn, true, "Resuming...");
+    try {
+      const data = await apiFetch(`/api/collections/${encodeURIComponent(cid)}/resume`, {
+        method: "POST",
+        body: { retry_failed: true },
+      });
+      if (data.collection) upsertCollectionInState(data.collection);
+      toast("Collection Resumed", "Continuing remaining & failed mods...", "ok");
+    } catch (err) {
+      toast("Resume Failed", err.message, "error", 6000);
+    } finally {
+      setButtonLoading(btn, false);
+    }
+  }
+
+  async function cancelCollectionById(cid, btn) {
+    const conf = await confirmDialog({
+      title: "Cancel Collection Install?",
+      message: "Stops pending downloads for this collection. Already-installed mods stay in your mod list.",
+      confirmText: "Cancel Install",
+      danger: true,
+    });
+    if (!conf.confirmed) return;
+    setButtonLoading(btn, true, "Cancelling...");
+    try {
+      const data = await apiFetch(`/api/collections/${encodeURIComponent(cid)}/cancel`, { method: "POST" });
+      if (data.collection) upsertCollectionInState(data.collection);
+      toast("Collection Cancelled", "Stopped remaining collection downloads.", "info");
+    } catch (err) {
+      toast("Cancel Failed", err.message, "error");
+    } finally {
+      setButtonLoading(btn, false);
+    }
+  }
+
+  async function deleteCollectionById(cid, btn) {
+    const coll = state.collections.find((c) => c.id === cid);
+    const cname = (coll && coll.name) || "this collection";
+    const conf = await confirmDialog({
+      title: "Remove Collection?",
+      message: `Remove "${cname}" from your tracked collections list?`,
+      confirmText: "Remove",
+      checkboxLabel: "Also uninstall all mods installed by this collection",
+      danger: true,
+    });
+    if (!conf.confirmed) return;
+    setButtonLoading(btn, true, "Removing...");
+    try {
+      const qs = conf.checked ? "?uninstall_mods=1" : "?uninstall_mods=0";
+      const res = await apiFetch(`/api/collections/${encodeURIComponent(cid)}${qs}`, { method: "DELETE" });
+      state.collections = state.collections.filter((c) => c.id !== cid);
+      state.collectionsExpandedIds.delete(cid);
+      renderInstalledCollections();
+      applyStatusUI();
+      if (conf.checked) {
+        toast("Collection Removed", `Removed collection and uninstalled ${Number(res.removed_mods || 0)} mod(s).`, "ok");
+        loadMods();
+        loadStatus();
+        loadPlugins();
+      } else {
+        toast("Collection Removed", `"${cname}" removed from history.`, "info");
+      }
+    } catch (err) {
+      toast("Remove Failed", err.message, "error");
+    } finally {
+      setButtonLoading(btn, false);
+    }
   }
 
   // ================= TAB 4: DOWNLOADS & MANUAL IMPORT =================
@@ -4936,6 +5873,53 @@
       toast("NXM Download Error", detail, "error", 6500);
     });
 
+    es.addEventListener("collection_nxm_received", (ev) => {
+      try {
+        const payload = JSON.parse(ev.data);
+        if (payload && payload.inspect) {
+          applyCollectionInspectData(payload.inspect);
+          switchTab("collections");
+          const cname = (payload.collection && payload.collection.name) || "Nexus Collection";
+          toast("Collection Link Received", `Loaded "${cname}" in Collections.`, "info", 5500);
+        }
+      } catch (_e) {
+        // ignore
+      }
+    });
+
+    es.addEventListener("collection_update", (ev) => {
+      try {
+        const payload = JSON.parse(ev.data);
+        if (payload && payload.game_id && payload.game_id !== state.activeGameId) return;
+        upsertCollectionInState(payload);
+      } catch (_e) {
+        // ignore
+      }
+    });
+
+    es.addEventListener("collection_item_update", (ev) => {
+      try {
+        const payload = JSON.parse(ev.data);
+        if (payload && payload.game_id && payload.game_id !== state.activeGameId) return;
+        handleCollectionItemProgress(payload);
+      } catch (_e) {
+        // ignore
+      }
+    });
+
+    es.addEventListener("collection_deleted", (ev) => {
+      try {
+        const payload = JSON.parse(ev.data);
+        if (payload && payload.id) {
+          state.collections = state.collections.filter((c) => c.id !== payload.id);
+          renderInstalledCollections();
+          applyStatusUI();
+        }
+      } catch (_e) {
+        // ignore
+      }
+    });
+
     es.addEventListener("game_changed", (ev) => {
       try {
         const payload = JSON.parse(ev.data);
@@ -5393,6 +6377,137 @@
       }
     });
 
+    // Collections tab
+    if ($("collections-lookup-form")) {
+      $("collections-lookup-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        inspectCollection();
+      });
+    }
+    if ($("btn-collections-refresh")) {
+      $("btn-collections-refresh").addEventListener("click", loadCollections);
+    }
+    if ($("btn-collections-browse")) {
+      $("btn-collections-browse").addEventListener("click", () => loadBrowseCollections({ reset: true, showFeedback: true }));
+    }
+    if ($("collections-browse-form")) {
+      $("collections-browse-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        loadBrowseCollections({ reset: true, showFeedback: false });
+      });
+    }
+    if ($("collections-browse-sort")) {
+      $("collections-browse-sort").addEventListener("change", () => loadBrowseCollections({ reset: true, showFeedback: false }));
+    }
+    if ($("collections-browse-adult")) {
+      $("collections-browse-adult").addEventListener("change", () => loadBrowseCollections({ reset: true, showFeedback: false }));
+    }
+    if ($("btn-collections-load-more")) {
+      $("btn-collections-load-more").addEventListener("click", () => loadBrowseCollections({ reset: false, showFeedback: false }));
+    }
+    if ($("collections-browse-grid")) {
+      $("collections-browse-grid").addEventListener("click", (e) => {
+        const card = e.target.closest(".coll-browse-card");
+        if (!card) return;
+        const slug = card.dataset.collSlug;
+        const dom = card.dataset.collDomain || null;
+        if (slug) {
+          inspectCollection(slug, { domain: dom });
+          $("collections-lookup-input").scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      });
+    }
+    const collInspectEl = $("collections-inspect-result");
+    if (collInspectEl) {
+      collInspectEl.addEventListener("click", (e) => {
+        if (e.target.closest("#btn-coll-inspect-close")) {
+          state.collectionsInspect = null;
+          renderCollectionInspect();
+          return;
+        }
+        if (e.target.closest("#btn-coll-start-install")) {
+          startCollectionInstall();
+          return;
+        }
+        const swBtn = e.target.closest(".btn-coll-switch-game");
+        if (swBtn && swBtn.dataset.switchGame) {
+          switchGame(swBtn.dataset.switchGame);
+          return;
+        }
+        const fltBtn = e.target.closest("[data-coll-filter]");
+        if (fltBtn) {
+          state.collectionsInspectFilter = fltBtn.dataset.collFilter;
+          const group = $("coll-preview-filter-group");
+          if (group) {
+            group.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === fltBtn));
+          }
+          renderCollectionPreviewList();
+        }
+      });
+      collInspectEl.addEventListener("change", (e) => {
+        if (e.target && e.target.id === "coll-opt-include-optional") {
+          const items = (state.collectionsInspect && state.collectionsInspect.items) || [];
+          const include = Boolean(e.target.checked);
+          for (const it of items) {
+            if (it.optional) {
+              if (include) state.collectionsSelectedIndices.add(Number(it.item_index));
+              else state.collectionsSelectedIndices.delete(Number(it.item_index));
+            }
+          }
+          renderCollectionPreviewList();
+          updateCollectionInstallButtonSummary();
+          return;
+        }
+        if (e.target && e.target.id === "coll-opt-skip-installed") {
+          updateCollectionInstallButtonSummary();
+          return;
+        }
+        const cb = e.target.closest(".coll-preview-item-cb");
+        if (cb) {
+          const idx = Number(cb.dataset.itemIdx);
+          if (cb.checked) state.collectionsSelectedIndices.add(idx);
+          else state.collectionsSelectedIndices.delete(idx);
+          updateCollectionInstallButtonSummary();
+        }
+      });
+      collInspectEl.addEventListener("input", (e) => {
+        if (e.target && e.target.id === "coll-preview-search") {
+          state.collectionsInspectSearch = e.target.value;
+          renderCollectionPreviewList();
+        }
+      });
+    }
+    const collInstalledList = $("collections-installed-list");
+    if (collInstalledList) {
+      collInstalledList.addEventListener("click", (e) => {
+        const pauseBtn = e.target.closest(".btn-coll-pause");
+        if (pauseBtn) return pauseCollectionById(pauseBtn.dataset.cid, pauseBtn);
+        const resumeBtn = e.target.closest(".btn-coll-resume");
+        if (resumeBtn) return resumeCollectionById(resumeBtn.dataset.cid, resumeBtn);
+        const cancelBtn = e.target.closest(".btn-coll-cancel");
+        if (cancelBtn) return cancelCollectionById(cancelBtn.dataset.cid, cancelBtn);
+        const delBtn = e.target.closest(".btn-coll-delete");
+        if (delBtn) return deleteCollectionById(delBtn.dataset.cid, delBtn);
+        const toggleBtn = e.target.closest(".btn-coll-toggle-items");
+        if (toggleBtn) {
+          const cid = toggleBtn.dataset.cid;
+          if (state.collectionsExpandedIds.has(cid)) state.collectionsExpandedIds.delete(cid);
+          else state.collectionsExpandedIds.add(cid);
+          renderInstalledCollections();
+          return;
+        }
+        const fltBtn = e.target.closest("[data-coll-item-filter-cid] .seg-btn");
+        if (fltBtn) {
+          const wrap = fltBtn.closest("[data-coll-item-filter-cid]");
+          const cid = wrap && wrap.dataset.collItemFilterCid;
+          if (cid) {
+            state.collectionsItemFilter[cid] = fltBtn.dataset.flt || "all";
+            renderInstalledCollections();
+          }
+        }
+      });
+    }
+
     // Downloads & Manual Import
     const dropzone = $("dropzone");
     const fileInput = $("file-upload-input");
@@ -5757,7 +6872,7 @@
     connectSSE();
     await loadStatus();
     // Pre-fetch core datasets in parallel so badges & tables are immediately warm
-    const warmTasks = [loadMods(), loadDownloads(), loadPlugins(), loadF4seReleases(false), loadDisplaySettings(false)];
+    const warmTasks = [loadMods(), loadDownloads(), loadCollections(), loadPlugins(), loadF4seReleases(false), loadDisplaySettings(false)];
     if (!state.f4se) {
       warmTasks.push(loadF4seStatus());
     }

@@ -86,6 +86,19 @@
           <span class="nav-badge" id="badge-nexus">OFF</span>
         </button>
 
+        <button class="nav-item" data-tab="collections" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+              <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+              <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+              <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+            </svg>
+          </span>
+          <span class="nav-label">Collections</span>
+          <span class="nav-badge mono" id="badge-collections">PRO</span>
+        </button>
+
         <button class="nav-item" data-tab="downloads" type="button">
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -606,6 +619,76 @@
             </div>
             <div id="nexus-trending-grid" class="trending-grid">
               <div id="nexus-trending-empty" class="empty-inline muted">Connect your Nexus Mods API key and click <strong>Refresh Trending</strong> to browse trending mods.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= TAB 3B: NEXUS COLLECTIONS (PREMIUM) ================= -->
+        <section id="tab-collections" class="tab-panel">
+          <!-- Premium Account Gate / Status Banner -->
+          <div id="collections-premium-banner" class="alert-banner alert-warn"></div>
+
+          <!-- Fetch Collection by URL, Slug, or NXM Link -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Inspect &amp; Install Nexus Collection</h2>
+                <p id="collections-lookup-subtitle" class="muted">Paste any Fallout 4 Nexus Collection URL, slug (e.g. <code class="mono">5atq9t</code>), or <code class="mono">nxm://</code> collection link.</p>
+              </div>
+            </div>
+            <form id="collections-lookup-form" class="inline-form">
+              <input id="collections-lookup-input" type="text" class="input mono flex-1" placeholder="https://www.nexusmods.com/games/fallout4/collections/5atq9t  or  5atq9t" />
+              <input id="collections-revision-input" type="number" min="1" class="input mono coll-rev-input" placeholder="Rev (latest)" title="Optional specific revision number (leave blank for latest)" />
+              <button id="btn-collections-inspect" class="btn btn-primary" type="submit">Inspect Collection</button>
+            </form>
+            <div id="collections-inspect-result" class="collections-inspect-result hidden"></div>
+          </div>
+
+          <!-- Active & Installed Collections -->
+          <div class="card" id="collections-installed-card">
+            <div class="card-header">
+              <div>
+                <h2>Installed &amp; Active Collections</h2>
+                <p class="muted">Track live automated downloads, curator FOMOD installs, pause/resume progress, or uninstall a collection.</p>
+              </div>
+              <button id="btn-collections-refresh" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+            </div>
+            <div id="collections-installed-list" class="collections-installed-list">
+              <div class="empty-inline muted">No collections installed for this game yet. Inspect or browse a collection below to get started.</div>
+            </div>
+          </div>
+
+          <!-- Browse Nexus Collections -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 id="collections-browse-title">Browse Fallout 4 Collections</h2>
+                <p class="muted">Curated mod packs from Nexus Mods — click any collection to inspect included mods, size, and version compatibility.</p>
+              </div>
+              <div class="btn-group">
+                <label class="f4se-inline-check" title="Include collections marked as containing adult content">
+                  <input id="collections-browse-adult" type="checkbox" checked />
+                  <span>Adult</span>
+                </label>
+                <button id="btn-collections-browse" class="btn btn-secondary" type="button">Refresh</button>
+              </div>
+            </div>
+            <form id="collections-browse-form" class="inline-form" style="margin-bottom:14px;">
+              <input id="collections-browse-search" type="search" class="input flex-1" placeholder="Search collections by name or keyword..." />
+              <select id="collections-browse-sort" class="input coll-sort-select" aria-label="Sort collections">
+                <option value="endorsements">Most Endorsed</option>
+                <option value="downloads">Most Downloaded</option>
+                <option value="rating">Highest Rated</option>
+                <option value="updated">Recently Updated</option>
+              </select>
+              <button id="btn-collections-search" class="btn btn-secondary" type="submit">Search</button>
+            </form>
+            <div id="collections-browse-meta" class="muted small" style="margin-bottom:10px;"></div>
+            <div id="collections-browse-grid" class="trending-grid">
+              <div class="empty-inline muted">Click <strong>Refresh</strong> to browse Nexus Collections for this game.</div>
+            </div>
+            <div id="collections-browse-more-wrap" class="hidden" style="margin-top:14px;text-align:center;">
+              <button id="btn-collections-load-more" class="btn btn-secondary" type="button">Load More Collections</button>
             </div>
           </div>
         </section>

@@ -461,6 +461,63 @@ CREATE TABLE IF NOT EXISTS file_overrides (
     mod_id INTEGER NOT NULL REFERENCES mods(id) ON DELETE CASCADE,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS collections (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL,
+    revision_number INTEGER NOT NULL DEFAULT 1,
+    name TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    domain TEXT NOT NULL DEFAULT 'fallout4',
+    picture_url TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued',
+    total_mods INTEGER NOT NULL DEFAULT 0,
+    completed_mods INTEGER NOT NULL DEFAULT 0,
+    failed_mods INTEGER NOT NULL DEFAULT 0,
+    skipped_mods INTEGER NOT NULL DEFAULT 0,
+    manual_mods INTEGER NOT NULL DEFAULT 0,
+    include_optional INTEGER NOT NULL DEFAULT 0,
+    skip_installed INTEGER NOT NULL DEFAULT 1,
+    auto_deploy INTEGER NOT NULL DEFAULT 1,
+    concurrency INTEGER NOT NULL DEFAULT 3,
+    game_versions_json TEXT NOT NULL DEFAULT '[]',
+    mod_rules_json TEXT NOT NULL DEFAULT '[]',
+    manifest_loaded INTEGER NOT NULL DEFAULT 0,
+    manifest_dir TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS collection_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+    item_index INTEGER NOT NULL DEFAULT 0,
+    phase INTEGER NOT NULL DEFAULT 0,
+    mod_name TEXT NOT NULL DEFAULT '',
+    file_name TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    nexus_mod_id INTEGER,
+    nexus_file_id INTEGER,
+    domain TEXT NOT NULL DEFAULT 'fallout4',
+    source_type TEXT NOT NULL DEFAULT 'nexus',
+    external_url TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    bytes_downloaded INTEGER NOT NULL DEFAULT 0,
+    optional INTEGER NOT NULL DEFAULT 0,
+    selected INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pending',
+    download_id TEXT NOT NULL DEFAULT '',
+    archive_path TEXT NOT NULL DEFAULT '',
+    installed_mod_id INTEGER,
+    fomod_choices_json TEXT NOT NULL DEFAULT '',
+    bundled_path TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_collection_items_cid ON collection_items(collection_id);
 """
 
 
@@ -785,3 +842,198 @@ class StateStore:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM file_overrides")
             return int(cur.rowcount)
+
+    # ---------- Collections ----------
+
+    def upsert_collection(self, record: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id, created_at FROM collections WHERE id = ?", (record["id"],)
+            ).fetchone()
+            created_at = existing["created_at"] if existing else record.get("created_at", now)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO collections (
+                    id, slug, revision_number, name, author, summary, domain, picture_url,
+                    status, total_mods, completed_mods, failed_mods, skipped_mods, manual_mods,
+                    include_optional, skip_installed, auto_deploy, concurrency,
+                    game_versions_json, mod_rules_json, manifest_loaded, manifest_dir,
+                    error, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(record["id"]),
+                    str(record.get("slug", "")),
+                    int(record.get("revision_number", 1) or 1),
+                    str(record.get("name", "")),
+                    str(record.get("author", "")),
+                    str(record.get("summary", "")),
+                    str(record.get("domain", "fallout4")),
+                    str(record.get("picture_url", "")),
+                    str(record.get("status", "queued")),
+                    int(record.get("total_mods", 0) or 0),
+                    int(record.get("completed_mods", 0) or 0),
+                    int(record.get("failed_mods", 0) or 0),
+                    int(record.get("skipped_mods", 0) or 0),
+                    int(record.get("manual_mods", 0) or 0),
+                    1 if record.get("include_optional") else 0,
+                    1 if record.get("skip_installed", True) else 0,
+                    1 if record.get("auto_deploy", True) else 0,
+                    int(record.get("concurrency", 3) or 3),
+                    str(record.get("game_versions_json", "[]")),
+                    str(record.get("mod_rules_json", "[]")),
+                    1 if record.get("manifest_loaded") else 0,
+                    str(record.get("manifest_dir", "")),
+                    str(record.get("error", "")),
+                    created_at,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM collections WHERE id = ?", (record["id"],)).fetchone()
+            return dict(row)
+
+    def update_collection(self, collection_id: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "status",
+            "total_mods",
+            "completed_mods",
+            "failed_mods",
+            "skipped_mods",
+            "manual_mods",
+            "include_optional",
+            "skip_installed",
+            "auto_deploy",
+            "concurrency",
+            "game_versions_json",
+            "mod_rules_json",
+            "manifest_loaded",
+            "manifest_dir",
+            "error",
+            "name",
+            "author",
+            "summary",
+            "picture_url",
+        }
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return self.get_collection(collection_id)
+        for bk in ("include_optional", "skip_installed", "auto_deploy", "manifest_loaded"):
+            if bk in updates:
+                updates[bk] = 1 if updates[bk] else 0
+        updates["updated_at"] = utc_now()
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        vals = list(updates.values()) + [collection_id]
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE collections SET {cols} WHERE id = ?", vals)
+            row = conn.execute("SELECT * FROM collections WHERE id = ?", (collection_id,)).fetchone()
+            return dict(row) if row else None
+
+    def list_collections(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM collections ORDER BY created_at DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_collection(self, collection_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM collections WHERE id = ?", (collection_id,)).fetchone()
+            return dict(row) if row else None
+
+    def delete_collection(self, collection_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM collections WHERE id = ?", (collection_id,))
+            return cur.rowcount > 0
+
+    def set_collection_items(self, collection_id: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM collection_items WHERE collection_id = ?", (collection_id,))
+            if items:
+                conn.executemany(
+                    """
+                    INSERT INTO collection_items (
+                        collection_id, item_index, phase, mod_name, file_name, version, author,
+                        nexus_mod_id, nexus_file_id, domain, source_type, external_url,
+                        size_bytes, bytes_downloaded, optional, selected, status,
+                        download_id, archive_path, installed_mod_id, fomod_choices_json,
+                        bundled_path, error, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            collection_id,
+                            int(item.get("item_index", idx)),
+                            int(item.get("phase", 0) or 0),
+                            str(item.get("mod_name", "")),
+                            str(item.get("file_name", "")),
+                            str(item.get("version", "")),
+                            str(item.get("author", "")),
+                            item.get("nexus_mod_id"),
+                            item.get("nexus_file_id"),
+                            str(item.get("domain", "fallout4")),
+                            str(item.get("source_type", "nexus")),
+                            str(item.get("external_url", "")),
+                            int(item.get("size_bytes", 0) or 0),
+                            int(item.get("bytes_downloaded", 0) or 0),
+                            1 if item.get("optional") else 0,
+                            1 if item.get("selected", True) else 0,
+                            str(item.get("status", "pending")),
+                            str(item.get("download_id", "")),
+                            str(item.get("archive_path", "")),
+                            item.get("installed_mod_id"),
+                            str(item.get("fomod_choices_json", "")),
+                            str(item.get("bundled_path", "")),
+                            str(item.get("error", "")),
+                            now,
+                        )
+                        for idx, item in enumerate(items)
+                    ],
+                )
+            rows = conn.execute(
+                "SELECT * FROM collection_items WHERE collection_id = ? ORDER BY phase ASC, item_index ASC, id ASC",
+                (collection_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_collection_items(self, collection_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM collection_items WHERE collection_id = ? ORDER BY phase ASC, item_index ASC, id ASC",
+                (collection_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_collection_item(self, item_id: int, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "phase",
+            "mod_name",
+            "file_name",
+            "version",
+            "author",
+            "size_bytes",
+            "bytes_downloaded",
+            "selected",
+            "status",
+            "download_id",
+            "archive_path",
+            "installed_mod_id",
+            "fomod_choices_json",
+            "bundled_path",
+            "error",
+        }
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            with self._lock, self._connect() as conn:
+                row = conn.execute("SELECT * FROM collection_items WHERE id = ?", (item_id,)).fetchone()
+                return dict(row) if row else None
+        if "selected" in updates:
+            updates["selected"] = 1 if updates["selected"] else 0
+        updates["updated_at"] = utc_now()
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        vals = list(updates.values()) + [item_id]
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE collection_items SET {cols} WHERE id = ?", vals)
+            row = conn.execute("SELECT * FROM collection_items WHERE id = ?", (item_id,)).fetchone()
+            return dict(row) if row else None

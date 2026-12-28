@@ -38,6 +38,7 @@ from .archive import (
     extract_archive,
     stage_directory,
 )
+from .collections import CollectionManager
 from .config import AppConfig, ConfigManager, StateStore
 from .deployer import (
     VALID_DEPLOY_METHODS,
@@ -423,6 +424,12 @@ class VaultLinkApp:
             self.store,
             on_event=self.broker.publish,
         )
+        self.collection_manager = CollectionManager(
+            self,
+            self.config_mgr,
+            self.store,
+            on_event=self.broker.publish,
+        )
         self.sessions = InstallSessionManager()
         self.launcher_script = (
             Path(launcher_script).expanduser().resolve()
@@ -456,6 +463,7 @@ class VaultLinkApp:
             target_store = self.get_store(spec.id)
             self.store = target_store
             self.download_manager.store = target_store
+            self.collection_manager.store = target_store
             self.sessions.cleanup_all()
         self.broker.publish(
             "game_changed",
@@ -576,6 +584,8 @@ class VaultLinkApp:
         mods = self.store.list_mods()
         downloads = self.download_manager.list_downloads()
         active_dl = sum(1 for d in downloads if d.get("status") in ("queued", "downloading"))
+        collections_list = self.collection_manager.list_collections()
+        active_colls = sum(1 for c in collections_list if c.get("is_running") or c.get("status") == "running")
         se_status = get_f4se_status(cfg)
         return {
             "app_name": APP_NAME,
@@ -595,17 +605,38 @@ class VaultLinkApp:
             "deployed_count": len(self.store.list_deployed_files()),
             "needs_deploy": self.needs_deploy(),
             "downloads_active": active_dl,
+            "collections_count": len(collections_list),
+            "collections_active": active_colls,
         }
 
     def handle_nxm_uri(self, uri: str) -> dict[str, Any]:
-        """Parse an nxm:// URI, auto-switch to its matching Bethesda game if supported, and download."""
+        """Parse an nxm:// URI (mod or collection), auto-switch game if supported, and handle."""
         parsed = parse_nexus_input(uri, default_domain=self.active_game.nexus_domain)
         target_spec = get_game_by_nexus_domain(str(parsed.get("domain") or ""))
         switched_game = False
         if target_spec is not None and target_spec.id != self.active_game_id:
             self.switch_game(target_spec.id)
             switched_game = True
+
+        if parsed["type"] == "collection_nxm":
+            inspect_res = self.collection_manager.inspect_collection(
+                uri,
+                revision=parsed.get("revision"),
+                domain=str(parsed.get("domain") or self.active_game.nexus_domain),
+                fetch_manifest=False,
+            )
+            return {
+                "mode": "collection",
+                "parsed": parsed,
+                "collection": inspect_res["collection"],
+                "inspect": inspect_res,
+                "game_id": self.active_game_id,
+                "switched_game": switched_game,
+                "unsupported_domain": target_spec is None,
+            }
+
         res = self.download_manager.handle_nxm_uri(uri)
+        res["mode"] = "nxm"
         res["game_id"] = self.active_game_id
         res["switched_game"] = switched_game
         res["unsupported_domain"] = target_spec is None
@@ -958,6 +989,10 @@ class VaultLinkServer(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         self.shutdown_event.set()
+        try:
+            self.app.collection_manager.stop_all()
+        except Exception:
+            pass
         try:
             self.app.sessions.cleanup_all()
         except Exception:
@@ -1709,6 +1744,53 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/collections":
+            cfg = self.app.config_mgr.get()
+            self._send_json(
+                200,
+                {
+                    "collections": self.app.collection_manager.list_collections(),
+                    "is_premium": bool(cfg.nexus_api_key and (cfg.nexus_user or {}).get("is_premium")),
+                    "has_api_key": bool(cfg.nexus_api_key),
+                    "game_id": cfg.active_game,
+                },
+            )
+            return
+
+        if path == "/api/collections/browse":
+            q_str = (qs.get("q") or [""])[0]
+            sort_str = (qs.get("sort") or ["endorsements"])[0]
+            domain_str = (qs.get("domain") or [""])[0].strip() or None
+            try:
+                count_val = int((qs.get("count") or ["12"])[0])
+            except ValueError:
+                count_val = 12
+            try:
+                offset_val = int((qs.get("offset") or ["0"])[0])
+            except ValueError:
+                offset_val = 0
+            include_adult = parse_bool_param((qs.get("adult") or ["1"])[0], default=True)
+            res = self.app.collection_manager.browse_collections(
+                domain=domain_str,
+                search=q_str,
+                sort=sort_str,
+                count=count_val,
+                offset=offset_val,
+                include_adult=include_adult,
+            )
+            self._send_json(200, res)
+            return
+
+        m_coll = re.fullmatch(r"/api/collections/([^/]+)", path)
+        if m_coll:
+            cid = urllib.parse.unquote(m_coll.group(1))
+            detail = self.app.collection_manager.get_collection_detail(cid)
+            if detail is None:
+                self._send_error_json(404, f"Collection '{cid}' not found.")
+                return
+            self._send_json(200, {"collection": detail})
+            return
+
         if path == "/api/fomod-image":
             self._handle_fomod_image(qs)
             return
@@ -2056,6 +2138,21 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             raw_input = str(body.get("input") or "").strip()
             active_spec = self.app.active_game
             parsed = parse_nexus_input(raw_input, default_domain=active_spec.nexus_domain)
+            if parsed["type"] in ("collection_url", "collection_nxm"):
+                inspect_res = self.app.collection_manager.inspect_collection(
+                    raw_input,
+                    revision=parsed.get("revision"),
+                    domain=str(parsed.get("domain") or active_spec.nexus_domain),
+                    fetch_manifest=False,
+                )
+                self._send_json(
+                    200,
+                    {
+                        "mode": "collection",
+                        **inspect_res,
+                    },
+                )
+                return
             if parsed["type"] == "nxm":
                 res = self.app.handle_nxm_uri(raw_input)
                 self.app.broker.publish("nxm_received", {"uri": raw_input, **res})
@@ -2159,8 +2256,76 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
             if not uri:
                 raise ValueError("Missing 'uri'.")
             res = self.app.handle_nxm_uri(uri)
-            self.app.broker.publish("nxm_received", {"uri": uri, **res})
+            if res.get("mode") == "collection":
+                self.app.broker.publish("collection_nxm_received", {"uri": uri, **res})
+            else:
+                self.app.broker.publish("nxm_received", {"uri": uri, **res})
             self._send_json(200, res)
+            return
+
+        if path == "/api/collections/inspect":
+            raw_input = str(body.get("input") or body.get("slug") or "").strip()
+            if not raw_input:
+                raise ValueError("Enter a Nexus Collection URL, slug, or nxm:// link.")
+            raw_rev = body.get("revision")
+            rev_int = int(raw_rev) if raw_rev not in (None, "", 0) else None
+            domain_arg = str(body.get("domain") or "").strip() or None
+            fetch_manifest = bool(body.get("fetch_manifest", False))
+            include_adult = bool(body.get("include_adult", True))
+            res = self.app.collection_manager.inspect_collection(
+                raw_input,
+                revision=rev_int,
+                domain=domain_arg,
+                fetch_manifest=fetch_manifest,
+                include_adult=include_adult,
+            )
+            self._send_json(200, res)
+            return
+
+        if path == "/api/collections/install":
+            raw_input = str(body.get("input") or body.get("slug") or "").strip()
+            if not raw_input:
+                raise ValueError("Missing collection 'input' or 'slug'.")
+            raw_rev = body.get("revision")
+            rev_int = int(raw_rev) if raw_rev not in (None, "", 0) else None
+            domain_arg = str(body.get("domain") or "").strip() or None
+            selected_indices = body.get("selected_indices")
+            if selected_indices is not None and not isinstance(selected_indices, list):
+                raise ValueError("'selected_indices' must be a list of integers.")
+            coll = self.app.collection_manager.start_collection_install(
+                raw_input,
+                revision=rev_int,
+                domain=domain_arg,
+                include_optional=bool(body.get("include_optional", False)),
+                selected_indices=[int(i) for i in selected_indices] if selected_indices is not None else None,
+                skip_installed=bool(body.get("skip_installed", True)),
+                auto_deploy=bool(body.get("auto_deploy", True)),
+                concurrency=int(body.get("concurrency", 3) or 3),
+                include_adult=bool(body.get("include_adult", True)),
+            )
+            self._send_json(200, {"collection": coll})
+            return
+
+        m_coll_pause = re.fullmatch(r"/api/collections/([^/]+)/pause", path)
+        if m_coll_pause:
+            cid = urllib.parse.unquote(m_coll_pause.group(1))
+            coll = self.app.collection_manager.pause_collection(cid)
+            self._send_json(200, {"collection": coll})
+            return
+
+        m_coll_resume = re.fullmatch(r"/api/collections/([^/]+)/resume", path)
+        if m_coll_resume:
+            cid = urllib.parse.unquote(m_coll_resume.group(1))
+            retry_failed = bool(body.get("retry_failed", True))
+            coll = self.app.collection_manager.resume_collection(cid, retry_failed=retry_failed)
+            self._send_json(200, {"collection": coll})
+            return
+
+        m_coll_cancel = re.fullmatch(r"/api/collections/([^/]+)/cancel", path)
+        if m_coll_cancel:
+            cid = urllib.parse.unquote(m_coll_cancel.group(1))
+            coll = self.app.collection_manager.cancel_collection(cid)
+            self._send_json(200, {"collection": coll})
             return
 
         m_cancel = re.fullmatch(r"/api/downloads/([^/]+)/cancel", path)
@@ -2512,6 +2677,25 @@ class VaultLinkRequestHandler(BaseHTTPRequestHandler):
                 self._send_error_json(404, f"Download '{dl_id}' not found.")
                 return
             self._send_json(200, {"deleted": True, "id": dl_id})
+            return
+
+        m_coll_del = re.fullmatch(r"/api/collections/([^/]+)", path)
+        if m_coll_del:
+            cid = urllib.parse.unquote(m_coll_del.group(1))
+            uninstall_mods = parse_bool_param((qs.get("uninstall_mods") or ["0"])[0], default=False)
+            delete_archives = parse_bool_param((qs.get("delete_archives") or ["0"])[0], default=False)
+            res = self.app.collection_manager.delete_collection(
+                cid,
+                uninstall_mods=uninstall_mods,
+                delete_archives=delete_archives,
+            )
+            self._send_json(
+                200,
+                {
+                    **res,
+                    "needs_deploy": self.app.needs_deploy(),
+                },
+            )
             return
 
         m_sess = re.fullmatch(r"/api/install/session/([^/]+)", path)

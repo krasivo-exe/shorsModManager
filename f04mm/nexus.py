@@ -74,14 +74,37 @@ class NexusAPIError(Exception):
         self.raw_body = raw_body
 
 
+def _parse_revision_token(raw_rev: str | None) -> int | None:
+    if not raw_rev:
+        return None
+    token = raw_rev.strip().lower()
+    if token in ("", "latest", "undefined", "null"):
+        return None
+    if re.fullmatch(r"\d+", token):
+        val = int(token)
+        return val if val > 0 else None
+    return None
+
+
+def collection_web_url(domain: str, slug: str, revision: int | None = None) -> str:
+    """Return the Nexus Mods web URL for a collection (optionally pinned to a revision)."""
+    game = domain or GAME_DOMAIN
+    base = f"https://www.nexusmods.com/games/{game}/collections/{slug}"
+    if revision is not None and int(revision) > 0:
+        return f"{base}/revisions/{int(revision)}"
+    return base
+
+
 def parse_nexus_input(text: str, default_domain: str = GAME_DOMAIN) -> dict[str, Any]:
-    """Parse an nxm:// URI, Nexus Mods web URL, or plain numeric mod ID.
+    """Parse an nxm:// URI, Nexus Mods web URL (mod or collection), or plain numeric mod ID.
 
     Returns a dictionary with keys:
-      type: "nxm" | "mod_url" | "mod_id"
+      type: "nxm" | "mod_url" | "mod_id" | "collection_nxm" | "collection_url"
       domain: str
-      mod_id: int
+      mod_id: int | None
       file_id: int | None
+      slug: str | None
+      revision: int | None
       key: str | None
       expires: str | None
       user_id: str | None
@@ -89,7 +112,7 @@ def parse_nexus_input(text: str, default_domain: str = GAME_DOMAIN) -> dict[str,
     raw = (text or "").strip().strip("\"'<>")
     if not raw:
         raise ValueError(
-            "Input is empty. Enter a Nexus mod ID, a Nexus Mods URL, or an nxm:// link."
+            "Input is empty. Enter a Nexus mod ID, a Nexus Mods URL, a collection URL, or an nxm:// link."
         )
 
     # 1. Plain integer mod ID
@@ -102,18 +125,50 @@ def parse_nexus_input(text: str, default_domain: str = GAME_DOMAIN) -> dict[str,
             "domain": default_domain or GAME_DOMAIN,
             "mod_id": mod_id,
             "file_id": None,
+            "slug": None,
+            "revision": None,
             "key": None,
             "expires": None,
             "user_id": None,
         }
 
-    # 2. nxm:// link
+    # 2. nxm:// link (mod or collection)
     if raw.lower().startswith("nxm://"):
         parsed = urllib.parse.urlparse(raw)
         domain = (parsed.netloc or "").strip().lower()
         if not domain or not re.fullmatch(r"[a-z0-9_-]+", domain):
             raise ValueError(f"Invalid game domain in NXM link: {raw!r}")
 
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+
+        def _first(name: str) -> str | None:
+            vals = qs.get(name)
+            return vals[0] if vals else None
+
+        # 2a. Collection NXM URI:
+        #   nxm://<game>/collections/<slug>/revisions/<rev|latest>
+        #   nxm://<game>/collections/<slug>?revision=<rev>
+        coll_match = re.fullmatch(
+            r"/collections/([a-z0-9_-]+)(?:/revisions/([^/]+))?/?",
+            parsed.path or "",
+            flags=re.IGNORECASE,
+        )
+        if coll_match:
+            slug = coll_match.group(1)
+            rev = _parse_revision_token(coll_match.group(2) or _first("revision"))
+            return {
+                "type": "collection_nxm",
+                "domain": domain,
+                "mod_id": None,
+                "file_id": None,
+                "slug": slug,
+                "revision": rev,
+                "key": _first("key"),
+                "expires": _first("expires"),
+                "user_id": _first("user_id"),
+            }
+
+        # 2b. Mod file NXM URI
         path_match = re.fullmatch(
             r"/mods/(\d+)(?:/files/(\d+))?/?",
             parsed.path or "",
@@ -121,22 +176,20 @@ def parse_nexus_input(text: str, default_domain: str = GAME_DOMAIN) -> dict[str,
         )
         if not path_match:
             raise ValueError(
-                f"Invalid NXM link path (expected nxm://<game>/mods/<mod_id>/files/<file_id>): {raw!r}"
+                f"Invalid NXM link path (expected nxm://<game>/mods/<mod_id>/files/<file_id> "
+                f"or nxm://<game>/collections/<slug>/revisions/<rev>): {raw!r}"
             )
 
         mod_id = int(path_match.group(1))
         file_id = int(path_match.group(2)) if path_match.group(2) else None
-        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
-
-        def _first(name: str) -> str | None:
-            vals = qs.get(name)
-            return vals[0] if vals else None
 
         return {
             "type": "nxm",
             "domain": domain,
             "mod_id": mod_id,
             "file_id": file_id,
+            "slug": None,
+            "revision": None,
             "key": _first("key"),
             "expires": _first("expires"),
             "user_id": _first("user_id"),
@@ -144,7 +197,7 @@ def parse_nexus_input(text: str, default_domain: str = GAME_DOMAIN) -> dict[str,
 
     # 3. Nexus Mods web URL (with or without scheme)
     candidate = raw
-    if re.match(r"^(?:www\.)?nexusmods\.com/", candidate, flags=re.IGNORECASE):
+    if re.match(r"^(?:(?:www|next)\.)?nexusmods\.com/", candidate, flags=re.IGNORECASE):
         candidate = "https://" + candidate
 
     parsed = urllib.parse.urlparse(candidate)
@@ -152,6 +205,35 @@ def parse_nexus_input(text: str, default_domain: str = GAME_DOMAIN) -> dict[str,
     if parsed.scheme in ("http", "https") and (
         host == "nexusmods.com" or host.endswith(".nexusmods.com")
     ):
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+
+        # 3a. Collection URL:
+        #   https://next.nexusmods.com/<game>/collections/<slug>[/revisions/<rev>]
+        #   https://www.nexusmods.com/games/<game>/collections/<slug>[/revisions/<rev>]
+        #   https://www.nexusmods.com/<game>/collections/<slug>[/revisions/<rev>]
+        coll_url_match = re.match(
+            r"^/(?:games/)?([a-z0-9_-]+)/collections/([a-z0-9_-]+)(?:/revisions/([^/?#]+))?(?:/.*)?$",
+            parsed.path or "",
+            flags=re.IGNORECASE,
+        )
+        if coll_url_match:
+            domain = coll_url_match.group(1).lower()
+            slug = coll_url_match.group(2)
+            raw_rev = coll_url_match.group(3) or (qs.get("revision") or [None])[0]
+            rev = _parse_revision_token(raw_rev)
+            return {
+                "type": "collection_url",
+                "domain": domain,
+                "mod_id": None,
+                "file_id": None,
+                "slug": slug,
+                "revision": rev,
+                "key": None,
+                "expires": None,
+                "user_id": None,
+            }
+
+        # 3b. Mod URL
         url_match = re.match(
             r"^/(?:games/)?([a-z0-9_-]+)/mods/(\d+)(?:/files/(\d+))?(?:/.*)?$",
             parsed.path or "",
@@ -159,14 +241,13 @@ def parse_nexus_input(text: str, default_domain: str = GAME_DOMAIN) -> dict[str,
         )
         if not url_match:
             raise ValueError(
-                f"Could not find a Nexus mod ID in URL (expected https://www.nexusmods.com/<game>/mods/<id>): {raw!r}"
+                f"Could not find a Nexus mod ID or collection slug in URL: {raw!r}"
             )
         domain = url_match.group(1).lower()
         mod_id = int(url_match.group(2))
         file_id: int | None = int(url_match.group(3)) if url_match.group(3) else None
 
         if file_id is None:
-            qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
             raw_fid = (qs.get("file_id") or [None])[0]
             if raw_fid and raw_fid.isdigit():
                 file_id = int(raw_fid)
@@ -176,6 +257,8 @@ def parse_nexus_input(text: str, default_domain: str = GAME_DOMAIN) -> dict[str,
             "domain": domain,
             "mod_id": mod_id,
             "file_id": file_id,
+            "slug": None,
+            "revision": None,
             "key": None,
             "expires": None,
             "user_id": None,
@@ -183,7 +266,95 @@ def parse_nexus_input(text: str, default_domain: str = GAME_DOMAIN) -> dict[str,
 
     raise ValueError(
         f"Unrecognized Nexus Mods input: {raw!r}. "
-        "Provide an nxm:// link, a nexusmods.com mod URL, or a numeric mod ID."
+        "Provide an nxm:// link, a nexusmods.com mod/collection URL, or a numeric mod ID."
+    )
+
+
+def parse_collection_input(
+    text: str,
+    default_domain: str = GAME_DOMAIN,
+    explicit_revision: int | None = None,
+) -> dict[str, Any]:
+    """Parse a Nexus Collection URL, nxm:// collection URI, or collection slug.
+
+    Accepts:
+      - https://www.nexusmods.com/games/fallout4/collections/5atq9t
+      - https://next.nexusmods.com/fallout4/collections/5atq9t/revisions/287
+      - nxm://fallout4/collections/5atq9t/revisions/287
+      - nxm://fallout4/collections/5atq9t?revision=287
+      - 5atq9t  |  5atq9t/287  |  5atq9t@287  |  fallout4/5atq9t  |  fallout4/5atq9t/287
+    """
+    raw = (text or "").strip().strip("\"'<>")
+    if not raw:
+        raise ValueError(
+            "Enter a Nexus Mods collection URL, collection slug (e.g. '5atq9t'), or nxm:// collection link."
+        )
+
+    # Try URL / nxm:// first via parse_nexus_input
+    if raw.lower().startswith(("nxm://", "http://", "https://")) or re.match(
+        r"^(?:(?:www|next)\.)?nexusmods\.com/", raw, flags=re.IGNORECASE
+    ):
+        parsed = parse_nexus_input(raw, default_domain=default_domain)
+        if parsed["type"] not in ("collection_url", "collection_nxm") or not parsed.get("slug"):
+            raise ValueError(
+                f"Input looks like a Nexus mod link rather than a Collection link: {raw!r}"
+            )
+        rev = explicit_revision if explicit_revision is not None else parsed.get("revision")
+        return {
+            "type": parsed["type"],
+            "domain": str(parsed.get("domain") or default_domain or GAME_DOMAIN),
+            "slug": str(parsed["slug"]),
+            "revision": int(rev) if rev is not None else None,
+        }
+
+    # Bare slug formats:
+    #   <slug>
+    #   <slug>/<rev> or <slug>@<rev>
+    #   <domain>/<slug>[/<rev>]
+    m_dom_slug = re.fullmatch(
+        r"([a-z0-9_-]+)/([a-z0-9_-]+)(?:/(\d+))?",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_dom_slug:
+        first, second, third = m_dom_slug.group(1), m_dom_slug.group(2), m_dom_slug.group(3)
+        if third is not None:
+            domain = first.lower()
+            slug = second
+            rev = _parse_revision_token(third)
+        elif second.isdigit():
+            domain = default_domain or GAME_DOMAIN
+            slug = first
+            rev = _parse_revision_token(second)
+        else:
+            domain = first.lower()
+            slug = second
+            rev = None
+        if explicit_revision is not None:
+            rev = int(explicit_revision)
+        return {
+            "type": "collection_slug",
+            "domain": domain,
+            "slug": slug,
+            "revision": rev,
+        }
+
+    m_slug_at = re.fullmatch(r"([a-z0-9_-]+)(?:@(\d+))?", raw, flags=re.IGNORECASE)
+    if m_slug_at:
+        slug = m_slug_at.group(1)
+        rev = _parse_revision_token(m_slug_at.group(2))
+        if explicit_revision is not None:
+            rev = int(explicit_revision)
+        return {
+            "type": "collection_slug",
+            "domain": default_domain or GAME_DOMAIN,
+            "slug": slug,
+            "revision": rev,
+        }
+
+    raise ValueError(
+        f"Unrecognized Nexus Collection input: {raw!r}. "
+        "Paste a Nexus Collection URL, collection slug, or nxm:// collection link."
     )
 
 

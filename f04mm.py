@@ -95,6 +95,10 @@ def forward_nxm_to_running_server(uri: str) -> tuple[bool, int, str]:
             raw = resp.read().decode("utf-8", errors="replace")
             try:
                 data = json.loads(raw)
+                if data.get("mode") == "collection":
+                    coll = data.get("collection") or {}
+                    cname = coll.get("name") or coll.get("slug") or uri
+                    return True, 0, f"Opened Nexus Collection in running VaultLink app: {cname}"
                 dl = data.get("download") or {}
                 mod_name = dl.get("mod_name") or dl.get("file_name") or uri
                 return True, 0, f"Forwarded NXM download to running VaultLink app: {mod_name}"
@@ -305,9 +309,14 @@ def main(argv: list[str] | None = None) -> int:
         def _worker() -> None:
             try:
                 res = app.handle_nxm_uri(nxm_uri)
-                app.broker.publish("nxm_received", {"uri": nxm_uri, **res})
-                dl = res.get("download") or {}
-                print(f"Started NXM download: {dl.get('mod_name') or dl.get('file_name') or nxm_uri}")
+                if res.get("mode") == "collection":
+                    app.broker.publish("collection_nxm_received", {"uri": nxm_uri, **res})
+                    coll = res.get("collection") or {}
+                    print(f"Loaded NXM collection: {coll.get('name') or coll.get('slug') or nxm_uri}")
+                else:
+                    app.broker.publish("nxm_received", {"uri": nxm_uri, **res})
+                    dl = res.get("download") or {}
+                    print(f"Started NXM download: {dl.get('mod_name') or dl.get('file_name') or nxm_uri}")
             except Exception as exc:
                 app.broker.publish("nxm_error", {"uri": nxm_uri, "error": str(exc)})
                 print(f"Failed to start NXM download: {exc}", file=sys.stderr)
